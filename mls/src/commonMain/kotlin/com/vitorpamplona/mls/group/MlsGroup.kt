@@ -1558,7 +1558,8 @@ public class MlsGroup private constructor(
         var resyncedLeaf: LeafNode? = null
         for (p in proposals) {
             val removed = removedLeafOf(p) ?: continue
-            if (committer == null) resyncedLeaf = tree.getLeaf(removed)
+            // An external commit's one Remove is a resync; its SelfRemoves are not.
+            if (committer == null && p.proposal is Proposal.Remove) resyncedLeaf = tree.getLeaf(removed)
             tree.removeLeaf(removed)
         }
 
@@ -1621,8 +1622,14 @@ public class MlsGroup private constructor(
         if (committer == null) {
             require(proposals.count { it.proposal is Proposal.ExternalInit } == 1) { "An external commit carries exactly one ExternalInit" }
             require(proposals.count { it.proposal is Proposal.Remove } <= 1) { "An external commit removes at most one leaf" }
-            require(proposals.all { it.proposal is Proposal.ExternalInit || it.proposal is Proposal.Remove || it.proposal is Proposal.Psk }) {
-                "An external commit may carry only ExternalInit, Remove and PreSharedKey proposals"
+            // draft-ietf-mls-extensions §6.3.1 adds members' pending SelfRemoves,
+            // which come by reference (an inline one has no member sender).
+            require(
+                proposals.all {
+                    it.proposal is Proposal.ExternalInit || it.proposal is Proposal.Remove || it.proposal is Proposal.Psk || it.proposal is Proposal.SelfRemove
+                },
+            ) {
+                "An external commit may carry only ExternalInit, Remove and PreSharedKey proposals, and SelfRemove by reference"
             }
         }
 
@@ -2277,8 +2284,13 @@ public class MlsGroup private constructor(
                     }
 
                     is ProposalOrRef.Reference -> {
-                        require(committer != null) { "An external commit cannot reference proposals (RFC 9420 §12.4.3.2)" }
-                        requireNotNull(findPendingProposal(proposalOrRef.proposalRef)) {
+                        val pending = findPendingProposal(proposalOrRef.proposalRef)
+                        // RFC 9420 §12.4.3.2 gives an external commit no references;
+                        // draft-ietf-mls-extensions §6.3.1 allows pending SelfRemoves.
+                        require(committer != null || pending?.proposal is Proposal.SelfRemove) {
+                            "An external commit cannot reference proposals other than SelfRemove (RFC 9420 §12.4.3.2, draft-ietf-mls-extensions §6.3.1)"
+                        }
+                        requireNotNull(pending) {
                             "Commit references unknown proposal (ref not found in pending proposals)"
                         }
                     }
@@ -3007,6 +3019,9 @@ public class MlsGroup private constructor(
         private const val MAX_SENT_KEYS = 10_000
         private const val MAX_SENT_PROPOSAL_MESSAGES = 256
 
+        /** draft-ietf-mls-extensions-11 §6.3.1, for a SelfRemove in any other wire format. */
+        private const val SELF_REMOVE_WIRE_FORMAT = "A SelfRemove proposal MUST be sent as a PublicMessage (draft-ietf-mls-extensions §6.3.1)"
+
         // RFC 9420 §13.3 IANA registry: 0x0002 is ratchet_tree.
         // (0x0001 is application_id — using it here makes Welcomes
         // unreadable to OpenMLS/MDK/whitenoise.)
@@ -3702,6 +3717,13 @@ public class MlsGroup private constructor(
          *   commit); its credential must equal the new one
          * @param psks external or resumption PSKs to fold into the new epoch
          * @param authenticatedData the commit's `authenticated_data`
+         * @param selfRemoveProposals the group's pending SelfRemove proposals,
+         *   each the PublicMessage it was sent in, for the commit to carry by
+         *   reference. draft-ietf-mls-extensions §6.3.1 has a joiner fetch them
+         *   along with the GroupInfo and include them all. Each must be a
+         *   SelfRemove of this epoch signed by a member of the GroupInfo's tree;
+         *   its membership tag needs the epoch's secrets and is left to the
+         *   members.
          * @return the new MlsGroup along with the raw inner commit bytes and a
          *   wire-ready PublicMessage envelope. Existing group members consume
          *   the framed bytes via [MlsGroup.processFramedCommit].
@@ -3717,8 +3739,10 @@ public class MlsGroup private constructor(
             resyncLeafIndex: Int? = null,
             psks: List<Pair<PreSharedKeyId, ByteArray>> = emptyList(),
             authenticatedData: ByteArray = ByteArray(0),
+            selfRemoveProposals: List<ByteArray> = emptyList(),
         ): ExternalJoinResult {
             requireMessageSize(policy, groupInfoBytes, ratchetTree)
+            for (message in selfRemoveProposals) requireMessageSize(policy, message)
             val groupInfo = decodeGroupInfo(groupInfoBytes)
             val groupContext = groupInfo.groupContext
             GroupValidation.validateExtensions(groupInfo.extensions, GroupValidation.ExtensionContext.GROUP_INFO)
@@ -3766,6 +3790,7 @@ public class MlsGroup private constructor(
                     policy = policy,
                 )
             for ((id, value) in psks) joiner.pskStore[id.identityKey()] = value
+            val selfRemoves = selfRemoveProposals.map { joiner.pendingSelfRemove(it) }
             val commitBytes =
                 joiner.buildExternalCommit(
                     kemOutput = kemOutput,
@@ -3776,9 +3801,25 @@ public class MlsGroup private constructor(
                     resyncLeafIndex = resyncLeafIndex,
                     psks = psks.map { it.first },
                     authenticatedData = authenticatedData,
+                    selfRemoves = selfRemoves,
                 )
             return ExternalJoinResult(group = joiner, commitBytes = commitBytes.first, framedCommitBytes = commitBytes.second)
         }
+
+        /** [externalJoin] as it was before `selfRemoveProposals`, kept so code compiled against it still links. */
+        @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+        public fun externalJoin(
+            groupInfoBytes: ByteArray,
+            identity: ByteArray,
+            signingKey: ByteArray? = null,
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            capabilities: Capabilities = policy.defaultLeafCapabilities,
+            leafExtensions: List<Extension> = emptyList(),
+            ratchetTree: ByteArray? = null,
+            resyncLeafIndex: Int? = null,
+            psks: List<Pair<PreSharedKeyId, ByteArray>> = emptyList(),
+            authenticatedData: ByteArray = ByteArray(0),
+        ): ExternalJoinResult = externalJoin(groupInfoBytes, identity, signingKey, policy, capabilities, leafExtensions, ratchetTree, resyncLeafIndex, psks, authenticatedData, selfRemoveProposals = emptyList())
 
         /**
          * Restore a group from a previously saved [MlsGroupState].
@@ -3915,6 +3956,7 @@ public class MlsGroup private constructor(
         resyncLeafIndex: Int?,
         psks: List<PreSharedKeyId>,
         authenticatedData: ByteArray,
+        selfRemoves: List<PendingProposal>,
     ): Pair<ByteArray, ByteArray> {
         val preContext = groupContext
         val preContextBytes = preContext.toTlsBytes()
@@ -3922,7 +3964,7 @@ public class MlsGroup private constructor(
         val inline = mutableListOf<Proposal>(Proposal.ExternalInit(kemOutput))
         resyncLeafIndex?.let { inline.add(Proposal.Remove(it)) }
         psks.forEach { inline.add(Proposal.Psk(it)) }
-        val proposals = inline.map { PendingProposal(it, 0, senderType = SenderType.NEW_MEMBER_COMMIT) }
+        val proposals = inline.map { PendingProposal(it, 0, senderType = SenderType.NEW_MEMBER_COMMIT) } + selfRemoves
 
         val applied = applyProposalList(proposals, committer = null)
         val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) })
@@ -3972,7 +4014,8 @@ public class MlsGroup private constructor(
         val newTreeHash = tree.treeHash()
         val provisional = groupContext.copy(epoch = preContext.epoch + 1, treeHash = newTreeHash).toTlsBytes()
         val nodes = TreeKem.encryptPathSecrets(tree, leafIndex, generated, emptySet(), provisional)
-        val commitBytes = Commit(inline.map { ProposalOrRef.Inline(it) }, UpdatePath(leaf, nodes)).toTlsBytes()
+        val proposalsOrRefs = inline.map { ProposalOrRef.Inline(it) } + selfRemoves.map { ProposalOrRef.Reference(checkNotNull(it.proposalRef)) }
+        val commitBytes = Commit(proposalsOrRefs, UpdatePath(leaf, nodes)).toTlsBytes()
 
         // RFC 9420 §12.4.3.2: signed by the new member, sender new_member_commit,
         // over the GroupContext of the epoch it joins from.
@@ -4004,6 +4047,31 @@ public class MlsGroup private constructor(
 
         val framed = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, membershipTag = null)).toTlsBytes()
         return commitBytes to framed
+    }
+
+    /**
+     * A pending SelfRemove an external joiner was handed with the GroupInfo
+     * (draft-ietf-mls-extensions §6.3.1), checked as far as a non-member can:
+     * a PublicMessage SelfRemove of this group and epoch, signed by the member
+     * at its sender leaf. Its membership tag needs the epoch's secrets, which
+     * only the members hold, and they check it.
+     */
+    private fun pendingSelfRemove(messageBytes: ByteArray): PendingProposal {
+        val mlsMsg = MlsMessage.decodeTls(TlsReader(messageBytes))
+        require(mlsMsg.wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+        val pubMsg = decodePublicMessage(mlsMsg)
+        require(pubMsg.contentType == ContentType.PROPOSAL) { "Expected a SelfRemove proposal, got ${pubMsg.contentType}" }
+        require(pubMsg.groupId.contentEquals(groupId)) { "SelfRemove group ID doesn't match the GroupInfo's" }
+        require(pubMsg.epoch == epoch) { "SelfRemove epoch ${pubMsg.epoch} doesn't match the GroupInfo's epoch $epoch" }
+        require(pubMsg.sender.senderType == SenderType.MEMBER) { "A SelfRemove comes from a member" }
+        val content = pubMsg.framedContent()
+        require(content.proposal() is Proposal.SelfRemove) { "An external commit takes only SelfRemove proposals by reference" }
+        val leafIndex = pubMsg.sender.leafIndex
+        val leaf = requireNotNull(tree.getLeaf(leafIndex)) { "SelfRemove from a non-member leaf $leafIndex" }
+        require(Framing.verify(leaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, groupContext.toTlsBytes(), pubMsg.signature)) {
+            "Invalid FramedContentTBS signature on SelfRemove from leaf $leafIndex"
+        }
+        return PendingProposal(Proposal.SelfRemove(), leafIndex, Framing.authenticatedContent(WireFormat.PUBLIC_MESSAGE, content, pubMsg.signature))
     }
 
     /**

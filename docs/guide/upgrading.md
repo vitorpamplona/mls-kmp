@@ -32,6 +32,10 @@
   for it among epochs it never had.
 - A new group's first epoch secret is random (§11). It was derived from the
   GroupContext alone.
+- An external commit may carry pending SelfRemove proposals by reference,
+  as draft-ietf-mls-extensions §6.3.1 allows, and `externalJoin` takes them
+  as `selfRemoveProposals`. Such commits used to be refused. Any other
+  reference in an external commit is still refused.
 - `MlsGroupState` is at version 10: a key rotation or leaf advertisement
   staged for the next commit survives a restart. Older blobs still restore;
   version 10 blobs do not restore on older releases.

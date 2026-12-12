@@ -25,6 +25,15 @@ The joiner is in the group as soon as `externalJoin` returns. The other
 members process `framedCommitBytes` like any commit. Pass `ratchetTree` when
 the GroupInfo was made with `groupInfoMessage(includeRatchetTree = false)`.
 
+## Pending SelfRemoves
+
+A member that asked to leave with a SelfRemove is still in the group until
+someone commits it. draft-ietf-mls-extensions §6.3.1 has a joiner fetch the
+group's pending SelfRemove proposals along with the GroupInfo and commit
+them by reference: pass the messages they were sent in as
+`selfRemoveProposals`. Members apply such a commit like any other; an
+external commit may reference nothing else.
+
 ## Resync
 
 A member who lost its state (a new device, a restore from an old backup) can
