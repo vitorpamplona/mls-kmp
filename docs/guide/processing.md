@@ -35,7 +35,9 @@ so you can process everything the server sends without filtering.
 
 A message that fails a check throws, mostly `IllegalArgumentException`.
 Typical reasons are a message for another epoch, a bad signature, or a
-commit your policy refuses. The group is unchanged, so log it and carry on.
+commit your policy refuses. The group is unchanged, so log it and carry on:
+a PrivateMessage that fails to decrypt uses up no key, so a damaged copy
+that arrives first does not stop the genuine message from opening.
 Repeated failures to decrypt can be a sign of a [fork](fork-recovery.md).
 
 Next: [Proposals and commits](proposals-and-commits.md).

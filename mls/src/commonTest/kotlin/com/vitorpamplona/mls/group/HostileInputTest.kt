@@ -26,6 +26,7 @@ import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
 import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
 import com.vitorpamplona.mls.framing.Sender
 import com.vitorpamplona.mls.framing.SenderType
 import com.vitorpamplona.mls.framing.WireFormat
@@ -33,9 +34,12 @@ import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.GroupInfo
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.messages.ProposalOrRef
+import com.vitorpamplona.mls.schedule.StaleGenerationException
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -168,5 +172,53 @@ class HostileInputTest {
             }
         }
         assertTrue(start.elapsedNow() < budget, "decoding ${state.size} damaged states took ${start.elapsedNow()}")
+    }
+
+    /**
+     * [message], a PrivateMessage, with the last byte of its ciphertext (in
+     * the AEAD tag) flipped. The sender data is keyed by the ciphertext's
+     * first bytes, so the copy still names the original's sender and
+     * generation: anyone who sees a message can make one.
+     */
+    private fun withFlippedTag(message: ByteArray): ByteArray {
+        val privateMessage = PrivateMessage.decodeTls(TlsReader(MlsMessage.decodeTls(TlsReader(message)).payload))
+        val ciphertext = privateMessage.ciphertext.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        return MlsMessage.fromPrivateMessage(privateMessage.copy(ciphertext = ciphertext)).toTlsBytes()
+    }
+
+    /**
+     * A copy that fails its AEAD check uses up nothing: RFC 9420 §9.2 counts
+     * a key and nonce as consumed once used to "(successfully) decrypt" a
+     * message. The genuine message delivered after it still opens, once.
+     */
+    @Test
+    fun aTamperedCopyDoesNotUseUpTheGenuineMessagesKey() {
+        val (alice, bob) = pair()
+        val sent = bob.encrypt("hi".encodeToByteArray())
+        assertFailsWith<IllegalArgumentException> { alice.processMessage(withFlippedTag(sent)) }
+        assertEquals("hi", alice.decrypt(sent).content.decodeToString())
+        assertFailsWith<StaleGenerationException> { alice.processMessage(sent) }
+    }
+
+    /** The same for a generation the ratchet skipped and keeps for an out-of-order message. */
+    @Test
+    fun aTamperedCopyDoesNotUseUpASkippedGenerationsKey() {
+        val (alice, bob) = pair()
+        val first = bob.encrypt("first".encodeToByteArray())
+        val second = bob.encrypt("second".encodeToByteArray())
+        assertFailsWith<IllegalArgumentException> { alice.processMessage(withFlippedTag(second)) }
+        assertEquals("second", alice.decrypt(second).content.decodeToString())
+        assertFailsWith<IllegalArgumentException> { alice.processMessage(withFlippedTag(first)) }
+        assertEquals("first", alice.decrypt(first).content.decodeToString())
+        assertFailsWith<StaleGenerationException> { alice.processMessage(first) }
+    }
+
+    /** And for the handshake ratchet: a proposal sent as a PrivateMessage. */
+    @Test
+    fun aTamperedCopyDoesNotUseUpAHandshakeKey() {
+        val (alice, bob) = pair()
+        val proposal = bob.proposalMessage(bob.proposeSigningKeyRotation(), WireFormat.PRIVATE_MESSAGE)
+        assertFailsWith<IllegalArgumentException> { alice.processMessage(withFlippedTag(proposal)) }
+        assertIs<ProcessedMessage.StagedProposal>(alice.processMessage(proposal))
     }
 }

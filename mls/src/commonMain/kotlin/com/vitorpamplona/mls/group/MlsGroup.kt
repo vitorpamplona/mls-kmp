@@ -1908,18 +1908,31 @@ public class MlsGroup private constructor(
             "Sender leaf is blank at index $senderLeafIndex (not a group member)"
         }
 
+        if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex && sentKeys.containsKey(senderData.generation)) {
+            return PrivateMessageCodec.openContent(privMsg, senderData, sentKeys.remove(senderData.generation)!!)
+        }
         // Application content uses the application ratchet; proposals and
-        // commits the handshake ratchet (RFC 9420 §9).
-        val keyNonce =
-            if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex && sentKeys.containsKey(senderData.generation)) {
-                sentKeys.remove(senderData.generation)!!
-            } else {
-                when (privMsg.contentType) {
-                    ContentType.APPLICATION -> secretTree.applicationKeyNonceForGeneration(senderLeafIndex, senderData.generation)
-                    ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.handshakeKeyNonceForGeneration(senderLeafIndex, senderData.generation)
-                }
+        // commits the handshake ratchet (RFC 9420 §9). The generation is used
+        // up only once the AEAD accepts the message (§9.2: "(successfully)
+        // decrypt"): a copy with a damaged ciphertext names the genuine
+        // message's sender and generation, and must not cost it its key.
+        val reserved =
+            when (privMsg.contentType) {
+                ContentType.APPLICATION -> secretTree.reserveApplicationKeyNonce(senderLeafIndex, senderData.generation)
+                ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.reserveHandshakeKeyNonce(senderLeafIndex, senderData.generation)
             }
-        return PrivateMessageCodec.openContent(privMsg, senderData, keyNonce)
+        val opened =
+            try {
+                PrivateMessageCodec.openContent(privMsg, senderData, reserved.keyNonce)
+            } catch (t: Throwable) {
+                reserved.discard()
+                throw t
+            }
+        reserved.consume().let {
+            it.key.fill(0)
+            it.nonce.fill(0)
+        }
+        return opened
     }
 
     /** Signature-checks an opened APPLICATION PrivateMessage against the given tree/context. */
