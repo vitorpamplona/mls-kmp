@@ -37,7 +37,8 @@ import com.vitorpamplona.mls.framing.WireFormat
  * members would reject it. Application messages are always PrivateMessages,
  * and messages from non-members — external commits, proposals from an
  * external sender or a new member — are always PublicMessages, whatever this
- * says.
+ * says. So is a member's SelfRemove proposal (draft-ietf-mls-extensions
+ * §6.3.1): it is sent and accepted as a PublicMessage only.
  */
 public data class WireFormatPolicy(
     val outgoing: WireFormat,

@@ -70,7 +70,9 @@ val group = MlsGroup.create("alice".encodeToByteArray(), policy = hidden)
 
 The four presets are `PURE_PLAINTEXT`, `PURE_CIPHERTEXT`, `MIXED_PLAINTEXT`
 (the default: send public, accept both) and `MIXED_CIPHERTEXT`. Application
-messages are always private, and external commits always public, whatever
-the policy says.
+messages are always private, and external commits and SelfRemove proposals
+always public, whatever the policy says: draft-ietf-mls-extensions §6.3.1
+requires a SelfRemove to travel as a PublicMessage, so one that arrives as a
+PrivateMessage is refused.
 
 Next: [Membership changes](membership.md).

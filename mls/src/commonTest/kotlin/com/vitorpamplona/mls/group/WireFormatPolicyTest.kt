@@ -21,14 +21,26 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.framing.ContentType
+import com.vitorpamplona.mls.framing.FramedContent
+import com.vitorpamplona.mls.framing.Framing
 import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessageCodec
+import com.vitorpamplona.mls.framing.Sender
+import com.vitorpamplona.mls.framing.SenderType
 import com.vitorpamplona.mls.framing.WireFormat
+import com.vitorpamplona.mls.messages.Proposal
+import com.vitorpamplona.mls.messages.ProposalType
+import com.vitorpamplona.mls.schedule.SecretTree
+import com.vitorpamplona.mls.tree.Capabilities
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** [WireFormatPolicy]: which wire format members' proposals and commits travel in (RFC 9420 §6). */
 class WireFormatPolicyTest {
@@ -117,6 +129,62 @@ class WireFormatPolicyTest {
         bob.processMessage(join.framedCommitBytes)
         assertContentEquals(alice.epochAuthenticator, join.group.epochAuthenticator)
         assertContentEquals(bob.epochAuthenticator, join.group.epochAuthenticator)
+    }
+
+    /** [policy] whose leaves list SelfRemove, so a group under it can commit one. */
+    private fun leavingPolicy(wire: WireFormatPolicy) =
+        object : MlsGroupPolicy {
+            override val wireFormatPolicy = wire
+            override val defaultLeafCapabilities = Capabilities(proposals = listOf(ProposalType.SELF_REMOVE.value))
+        }
+
+    /** alice and bob, both under [wire], their leaves listing SelfRemove. */
+    private fun leavingPair(wire: WireFormatPolicy): Pair<MlsGroup, MlsGroup> {
+        val alice = MlsGroup.create("alice".encodeToByteArray(), policy = leavingPolicy(wire))
+        val bundle = MlsGroup.createKeyPackage("bob".encodeToByteArray(), leavingPolicy(wire))
+        val add = alice.addMember(bundle.keyPackage.toTlsBytes())
+        return alice to MlsGroup.processWelcome(add.welcomeBytes!!, bundle, leavingPolicy(wire))
+    }
+
+    /** draft-ietf-mls-extensions-11 §6.3.1: "these proposals MUST be sent in an MLS PublicMessage". */
+    @Test
+    fun aSelfRemoveIsSentAsAPublicMessageWhateverThePolicy() {
+        for (wire in listOf(WireFormatPolicy.PURE_CIPHERTEXT, WireFormatPolicy.MIXED_CIPHERTEXT, WireFormatPolicy.MIXED_PLAINTEXT)) {
+            val (alice, bob) = leavingPair(wire)
+            val (leave, _) = bob.buildSelfRemoveProposalMessage()
+            assertEquals(WireFormat.PUBLIC_MESSAGE, wireFormatOf(leave), "under $wire")
+            assertIs<ProcessedMessage.StagedProposal>(alice.processMessage(leave))
+            val removed = assertIs<ProcessedMessage.AppliedCommit>(bob.processMessage(alice.commit().framedCommitBytes))
+            assertTrue(removed.removedSelf)
+            val explicit = assertFailsWith<IllegalArgumentException> { alice.proposalMessage(Proposal.SelfRemove(), WireFormat.PRIVATE_MESSAGE) }
+            assertContains(explicit.message.orEmpty(), "PublicMessage")
+        }
+    }
+
+    /**
+     * bob's SelfRemove sealed as a PrivateMessage, the way his engine would
+     * seal any other proposal, for a receiver to refuse.
+     */
+    private fun privateSelfRemove(bob: MlsGroup): ByteArray {
+        val state = bob.saveState()
+        val content = FramedContent(bob.groupId, bob.epoch, Sender(SenderType.MEMBER, bob.leafIndex), ByteArray(0), ContentType.PROPOSAL, Proposal.SelfRemove().toTlsBytes())
+        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, state.groupContext.toTlsBytes())
+        val secrets = SecretTree(state.encryptionSecret, bob.members().size).apply { importSenderStates(state.senderRatchetStates) }
+        val keyNonce = secrets.nextHandshakeKeyNonce(bob.leafIndex)
+        return MlsMessage.fromPrivateMessage(PrivateMessageCodec.seal(content, signature, null, keyNonce, state.epochSecrets.senderDataSecret)).toTlsBytes()
+    }
+
+    /**
+     * The receiving side of the sender's MUST in draft-ietf-mls-extensions-11
+     * §6.3.1: a SelfRemove that arrives as a PrivateMessage is refused, even
+     * by a policy that accepts PrivateMessages, and nothing is staged.
+     */
+    @Test
+    fun aSelfRemoveSentAsAPrivateMessageIsRefused() {
+        val (alice, bob) = leavingPair(WireFormatPolicy.MIXED_CIPHERTEXT)
+        val error = assertFailsWith<IllegalArgumentException> { alice.processMessage(privateSelfRemove(bob)) }
+        assertContains(error.message.orEmpty(), "PublicMessage")
+        assertFalse(alice.hasPendingProposals())
     }
 
     @Test

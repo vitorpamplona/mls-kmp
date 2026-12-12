@@ -1800,6 +1800,10 @@ public class MlsGroup private constructor(
      * references it resolves here too. A proposal already staged by one of the
      * `propose*` functions is the one sent, not a second copy.
      *
+     * A SelfRemove is only ever a PublicMessage (draft-ietf-mls-extensions
+     * §6.3.1), whatever the policy: pass [WireFormat.PUBLIC_MESSAGE], or use
+     * [buildSelfRemoveProposalMessage].
+     *
      * @return the MLSMessage bytes to deliver to the group.
      */
     public fun proposalMessage(
@@ -1811,7 +1815,11 @@ public class MlsGroup private constructor(
         require(wireFormat == WireFormat.PUBLIC_MESSAGE || wireFormat == WireFormat.PRIVATE_MESSAGE) {
             "A proposal is sent as a PublicMessage or a PrivateMessage, not $wireFormat"
         }
-        require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a proposal as $wireFormat" }
+        if (proposal is Proposal.SelfRemove) {
+            require(wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+        } else {
+            require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a proposal as $wireFormat" }
+        }
         require(proposal !is Proposal.ExternalInit) { "ExternalInit only travels inside an external commit" }
         check(isLocalMember()) { "Not a member of this group" }
         check(reInitPending == null) { "The group was reinitialized and must not be used to send (RFC 9420 §11.2)" }
@@ -2536,7 +2544,13 @@ public class MlsGroup private constructor(
         when (sender.senderType) {
             SenderType.MEMBER -> {
                 require(proposal !is Proposal.ExternalInit) { "ExternalInit is never sent on its own" }
-                require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a member's proposal as $wireFormat" }
+                if (proposal is Proposal.SelfRemove) {
+                    // The draft states the rule for the sender; a receiver
+                    // holds it to it, whatever the policy accepts otherwise.
+                    require(wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+                } else {
+                    require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a member's proposal as $wireFormat" }
+                }
             }
 
             SenderType.EXTERNAL -> {
@@ -3006,6 +3020,9 @@ public class MlsGroup private constructor(
     public companion object {
         private const val MAX_SENT_KEYS = 10_000
         private const val MAX_SENT_PROPOSAL_MESSAGES = 256
+
+        /** draft-ietf-mls-extensions-11 §6.3.1, for a SelfRemove in any other wire format. */
+        private const val SELF_REMOVE_WIRE_FORMAT = "A SelfRemove proposal MUST be sent as a PublicMessage (draft-ietf-mls-extensions §6.3.1)"
 
         // RFC 9420 §13.3 IANA registry: 0x0002 is ratchet_tree.
         // (0x0001 is application_id — using it here makes Welcomes
@@ -4060,9 +4077,10 @@ public class MlsGroup private constructor(
     }
 
     /**
-     * Build a standalone SelfRemove proposal (draft-ietf-mls-extensions) in
-     * the policy's [WireFormatPolicy.outgoing] format, staged in our own pool
-     * too.
+     * Build a standalone SelfRemove proposal (draft-ietf-mls-extensions) as a
+     * PublicMessage, whatever the policy's [WireFormatPolicy.outgoing] format
+     * (§6.3.1: "these proposals MUST be sent in an MLS PublicMessage"),
+     * staged in our own pool too.
      *
      * A member leaves by asking: it cannot commit its own removal, so another
      * member commits the proposal by reference. The second return value is
@@ -4073,7 +4091,7 @@ public class MlsGroup private constructor(
         policy.authorizeSelfRemove(view())
         val preCommitExporterSecret =
             policy.commitExporter?.let { exporterSecret(it.label, it.context, it.length) } ?: ByteArray(0)
-        return proposalMessage(Proposal.SelfRemove()) to preCommitExporterSecret
+        return proposalMessage(Proposal.SelfRemove(), WireFormat.PUBLIC_MESSAGE) to preCommitExporterSecret
     }
 }
 
