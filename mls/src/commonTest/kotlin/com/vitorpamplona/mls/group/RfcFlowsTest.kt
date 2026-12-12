@@ -28,6 +28,7 @@ import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
 import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
 import com.vitorpamplona.mls.framing.Sender
 import com.vitorpamplona.mls.framing.SenderType
 import com.vitorpamplona.mls.framing.WireFormat
@@ -36,6 +37,7 @@ import com.vitorpamplona.mls.messages.PreSharedKeyId
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.messages.ProposalOrRef
 import com.vitorpamplona.mls.schedule.KeySchedule
+import com.vitorpamplona.mls.schedule.StaleGenerationException
 import com.vitorpamplona.mls.tree.Capabilities
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.mls.tree.Extension
@@ -197,6 +199,53 @@ class RfcFlowsTest {
             t.bob.processFramedCommit(it.framedCommitBytes)
         }
         assertSameEpoch(t.alice, t.bob, t.carol)
+    }
+
+    /** [message], a PrivateMessage, with the last byte of its ciphertext (in the AEAD tag) flipped. */
+    private fun tampered(message: ByteArray): ByteArray {
+        val privateMessage = PrivateMessage.decodeTls(TlsReader(MlsMessage.decodeTls(TlsReader(message)).payload))
+        val ciphertext = privateMessage.ciphertext.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        return MlsMessage.fromPrivateMessage(privateMessage.copy(ciphertext = ciphertext)).toTlsBytes()
+    }
+
+    /**
+     * RFC 9420 §9.2: a key and nonce used to encrypt a message are consumed
+     * and MUST be deleted at once. Bob holds no key for the generation he
+     * sent, so a copy of his message that is not byte-for-byte the one he
+     * sent is a stale generation to him, not a failed decryption.
+     */
+    @Test
+    fun aSenderKeepsNoKeyForItsOwnApplicationMessage() {
+        val t = trio()
+        val sent = t.bob.encrypt("hi".encodeToByteArray())
+        val error = assertFailsWith<StaleGenerationException> { t.bob.processMessage(tampered(sent)) }
+        assertEquals(t.bob.leafIndex, error.leafIndex)
+        assertEquals(
+            "hi",
+            t.alice
+                .decrypt(sent)
+                .content
+                .decodeToString(),
+        )
+    }
+
+    /** The delivery service's echo of our own application message is recognized by its bytes, once. */
+    @Test
+    fun theEchoOfOurOwnApplicationMessageGivesItsPlaintextOnce() {
+        val t = trio()
+        val sent = t.bob.encrypt("hi".encodeToByteArray(), authenticatedData = "aad".encodeToByteArray())
+        val echo = assertIs<ProcessedMessage.Application>(t.bob.processMessage(sent)).message
+        assertEquals(t.bob.leafIndex, echo.senderLeafIndex)
+        assertEquals("hi", echo.content.decodeToString())
+        assertEquals("aad", echo.authenticatedData.decodeToString())
+        assertFailsWith<StaleGenerationException> { t.bob.processMessage(sent) }
+        assertEquals(
+            "hi",
+            t.carol
+                .decrypt(sent)
+                .content
+                .decodeToString(),
+        )
     }
 
     @Test

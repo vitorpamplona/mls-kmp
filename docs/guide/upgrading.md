@@ -10,6 +10,9 @@
   format from the policy. The default policy still sends PublicMessages.
 - `buildSelfRemoveProposalMessage` also follows the policy's wire format.
 - An `external_pub` sent as the bare key (ts-mls does this) is accepted.
+- `encrypt` deletes each application message's key and nonce once used
+  (RFC 9420 §9.2) instead of keeping up to 10,000 of them for the echo. The
+  echo is recognized by its bytes and still returns the plaintext.
 - The instance method `createKeyPackage(identity, signingKey, ...)` still
   works; its `signingKey` was always ignored.
 - A KeyPackage's lifetime is checked by the member that commits its Add,
