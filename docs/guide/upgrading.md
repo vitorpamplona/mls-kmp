@@ -17,6 +17,9 @@
   skewed clock, no longer refuses a commit the rest of the group applied.
 - `commit()` leaves out pooled proposals it cannot commit (a PSK it was never
   given, an Add whose KeyPackage expired in the pool) instead of failing.
+- A member that a commit removes checks the commit's PSKs like every other
+  member (RFC 9420 §12.4.2): a commit naming a PSK it lacks is refused, and
+  the member stays in its epoch, instead of reporting `removedSelf`.
 - A commit can only reference proposals that were sent; one we staged and
   never sent cannot be named by a guessed reference.
 - A ReInit that keeps the group_id works: the new group's first commit used

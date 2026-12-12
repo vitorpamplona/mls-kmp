@@ -220,15 +220,34 @@ class AuditRegressionTest {
     }
 
     /**
-     * Removing a member and bringing in a PSK it does not hold, in one commit,
-     * is how a group shuts a member out of the next epoch. The removed member
-     * still has to see it is out, not refuse the commit over the PSK.
+     * RFC 9420 §12.4.2 has every member processing a commit check that the
+     * PSKs it names are available, with no exception for the member it
+     * removes: that member refuses a commit naming a PSK it lacks, as a
+     * remaining member would, and stays in its epoch.
      */
     @Test
-    fun aMemberRemovedAlongsideAPskItLacksStillSeesItIsOut() {
+    fun aMemberRemovedAlongsideAPskItLacksRefusesTheCommit() {
         val t = trio()
         val id = "kept from bob".encodeToByteArray()
         for (g in listOf(t.alice, t.carol)) g.registerPsk(id, ByteArray(32) { 4 })
+        t.alice.proposeRemove(t.bob.leafIndex)
+        t.alice.proposePsk(id)
+        val commit = t.alice.commit()
+        t.carol.processMessage(commit.framedCommitBytes)
+        assertSameEpoch(t.alice, t.carol)
+        val epoch = t.bob.epoch
+        val error = assertFailsWith<IllegalArgumentException> { t.bob.processMessage(commit.framedCommitBytes) }
+        assertTrue(error.message.orEmpty().contains("PSK not available"), "got '${error.message}'")
+        assertEquals(epoch, t.bob.epoch)
+        assertTrue(t.bob.isLocalMember(), "bob stays in his epoch")
+    }
+
+    /** A removed member that holds the commit's PSK sees it is out. */
+    @Test
+    fun aMemberRemovedAlongsideAPskItHoldsSeesItIsOut() {
+        val t = trio()
+        val id = "known to everyone".encodeToByteArray()
+        for (g in listOf(t.alice, t.bob, t.carol)) g.registerPsk(id, ByteArray(32) { 4 })
         t.alice.proposeRemove(t.bob.leafIndex)
         t.alice.proposePsk(id)
         val commit = t.alice.commit()
