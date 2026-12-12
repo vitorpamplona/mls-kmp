@@ -19,6 +19,10 @@
   given, an Add whose KeyPackage expired in the pool) instead of failing.
 - A commit can only reference proposals that were sent; one we staged and
   never sent cannot be named by a guessed reference.
+- With a Remove and a SelfRemove of the same leaf both pending, `commit()`
+  takes the SelfRemove and leaves out the Remove, which
+  draft-ietf-mls-extensions §6.3.1 makes invalid; it used to take whichever
+  arrived first.
 - A ReInit that keeps the group_id works: the new group's first commit used
   to leave out the reinit PSK, and every member refused its Welcome.
 - A new group's interim transcript hash follows from its epoch-0
