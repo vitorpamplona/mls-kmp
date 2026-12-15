@@ -159,6 +159,64 @@ public final class com/vitorpamplona/mls/crypto/HpkeExportContext {
 	public final fun export ([BI)[B
 }
 
+public final class com/vitorpamplona/mls/crypto/HpkeKeyPair {
+	public fun <init> ([B[B)V
+	public final fun getPrivateKey ()[B
+	public final fun getPublicKey ()[B
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract class com/vitorpamplona/mls/crypto/MlsCipherSuite {
+	public static final field Companion Lcom/vitorpamplona/mls/crypto/MlsCipherSuite$Companion;
+	public abstract fun aeadDecrypt ([B[B[B[B)[B
+	public abstract fun aeadEncrypt ([B[B[B[B)[B
+	public fun decryptWithLabel ([BLjava/lang/String;[B[B[B)[B
+	public abstract fun deriveHpkeKeyPair ([B)Lcom/vitorpamplona/mls/crypto/HpkeKeyPair;
+	public fun deriveSecret ([BLjava/lang/String;)[B
+	public fun encryptWithLabel ([BLjava/lang/String;[B[B)Lcom/vitorpamplona/mls/crypto/HpkeCiphertext;
+	public fun expandWithLabel ([BLjava/lang/String;[BI)[B
+	public fun expandWithLabelRaw ([B[B[BI)[B
+	public abstract fun generateHpkeKeyPair ()Lcom/vitorpamplona/mls/crypto/HpkeKeyPair;
+	public abstract fun generateSignatureKeyPair ()Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;
+	public abstract fun getAeadKeyLength ()I
+	public abstract fun getAeadNonceLength ()I
+	public abstract fun getHashLength ()I
+	public final fun getId ()I
+	public abstract fun getKemPrivateKeyLength ()I
+	public abstract fun getKemPublicKeyLength ()I
+	public final fun getName ()Ljava/lang/String;
+	public abstract fun getSignaturePublicKeyLength ()I
+	public abstract fun hash ([B)[B
+	public abstract fun hkdfExpand ([B[BI)[B
+	public abstract fun hkdfExtract ([B[B)[B
+	public abstract fun hpkeExportReceiver ([B[B[B[BI)[B
+	public abstract fun hpkeExportSender ([B[B[BI)Lkotlin/Pair;
+	public abstract fun hpkeOpen ([B[B[B[B[B)[B
+	public abstract fun hpkePublicKey ([B)[B
+	public abstract fun hpkeSeal ([B[B[B[B)Lcom/vitorpamplona/mls/crypto/HpkeCiphertext;
+	public abstract fun isPostQuantum ()Z
+	public abstract fun mac ([B[B)[B
+	public final fun randomBytes (I)[B
+	public fun refHash (Ljava/lang/String;[B)[B
+	public abstract fun sign ([B[B)[B
+	public fun signWithLabel ([BLjava/lang/String;[B)[B
+	public final fun signatureKeyPair ([B)Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;
+	public abstract fun signaturePublicKey ([B)[B
+	public fun toString ()Ljava/lang/String;
+	public abstract fun verify ([B[B[B)Z
+	public fun verifyWithLabel ([BLjava/lang/String;[B[B)Z
+}
+
+public final class com/vitorpamplona/mls/crypto/MlsCipherSuite$Companion {
+	public final fun forId (I)Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
+	public final fun forIdOrNull (I)Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
+	public final fun getDEFAULT ()Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
+	public final fun getMLS_128_DHKEMX25519_AES128GCM_SHA256_ED25519 ()Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
+	public final fun getMLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44 ()Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
+	public final fun getSUPPORTED ()Ljava/util/List;
+	public final fun getSUPPORTED_IDS ()Ljava/util/List;
+}
+
 public final class com/vitorpamplona/mls/crypto/MlsCryptoProvider {
 	public static final field AEAD_KEY_LENGTH I
 	public static final field AEAD_NONCE_LENGTH I
@@ -183,6 +241,13 @@ public final class com/vitorpamplona/mls/crypto/MlsCryptoProvider {
 	public final fun refHash (Ljava/lang/String;[B)[B
 	public final fun signWithLabel ([BLjava/lang/String;[B)[B
 	public final fun verifyWithLabel ([BLjava/lang/String;[B[B)Z
+}
+
+public final class com/vitorpamplona/mls/crypto/SignatureKeyPair {
+	public fun <init> ([B[B)V
+	public final fun getPrivateKey ()[B
+	public final fun getPublicKey ()[B
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class com/vitorpamplona/mls/framing/ContentType : java/lang/Enum {
@@ -251,13 +316,21 @@ public final class com/vitorpamplona/mls/framing/Framing {
 	public static synthetic fun authenticatedContent$default (Lcom/vitorpamplona/mls/framing/Framing;Lcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B[BILjava/lang/Object;)[B
 	public final fun confirmedTranscriptHashInput (Lcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B)[B
 	public final fun encodeAuthData (Lcom/vitorpamplona/mls/codec/TlsWriter;Lcom/vitorpamplona/mls/framing/ContentType;[B[B)V
-	public final fun membershipTag ([BLcom/vitorpamplona/mls/framing/FramedContent;[B[B[B)[B
-	public final fun proposalRef ([B)[B
+	public final synthetic fun membershipTag ([BLcom/vitorpamplona/mls/framing/FramedContent;[B[B[B)[B
+	public final fun membershipTag ([BLcom/vitorpamplona/mls/framing/FramedContent;[B[B[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun membershipTag$default (Lcom/vitorpamplona/mls/framing/Framing;[BLcom/vitorpamplona/mls/framing/FramedContent;[B[B[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public final synthetic fun proposalRef ([B)[B
+	public final fun proposalRef ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun proposalRef$default (Lcom/vitorpamplona/mls/framing/Framing;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
 	public final fun publicMessage (Lcom/vitorpamplona/mls/framing/FramedContent;[B[B[B)Lcom/vitorpamplona/mls/framing/PublicMessage;
 	public final fun senderSignsGroupContext (Lcom/vitorpamplona/mls/framing/Sender;)Z
-	public final fun sign ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B)[B
+	public final synthetic fun sign ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B)[B
+	public final fun sign ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun sign$default (Lcom/vitorpamplona/mls/framing/Framing;[BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
 	public final fun tbs (Lcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B)[B
-	public final fun verify ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B[B)Z
+	public final synthetic fun verify ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B[B)Z
+	public final fun verify ([BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Z
+	public static synthetic fun verify$default (Lcom/vitorpamplona/mls/framing/Framing;[BLcom/vitorpamplona/mls/framing/WireFormat;Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Z
 }
 
 public final class com/vitorpamplona/mls/framing/FramingKt {
@@ -322,10 +395,16 @@ public final class com/vitorpamplona/mls/framing/PrivateMessage$Companion {
 public final class com/vitorpamplona/mls/framing/PrivateMessageCodec {
 	public static final field INSTANCE Lcom/vitorpamplona/mls/framing/PrivateMessageCodec;
 	public static final field REUSE_GUARD_LENGTH I
-	public final fun openContent (Lcom/vitorpamplona/mls/framing/PrivateMessage;Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;Lcom/vitorpamplona/mls/schedule/KeyNonceGeneration;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$Opened;
-	public final fun openSenderData (Lcom/vitorpamplona/mls/framing/PrivateMessage;[B)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;
-	public final fun seal (Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/schedule/KeyNonceGeneration;[BI)Lcom/vitorpamplona/mls/framing/PrivateMessage;
+	public final synthetic fun openContent (Lcom/vitorpamplona/mls/framing/PrivateMessage;Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;Lcom/vitorpamplona/mls/schedule/KeyNonceGeneration;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$Opened;
+	public final fun openContent (Lcom/vitorpamplona/mls/framing/PrivateMessage;Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;Lcom/vitorpamplona/mls/schedule/KeyNonceGeneration;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$Opened;
+	public static synthetic fun openContent$default (Lcom/vitorpamplona/mls/framing/PrivateMessageCodec;Lcom/vitorpamplona/mls/framing/PrivateMessage;Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;Lcom/vitorpamplona/mls/schedule/KeyNonceGeneration;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$Opened;
+	public final synthetic fun openSenderData (Lcom/vitorpamplona/mls/framing/PrivateMessage;[B)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;
+	public final fun openSenderData (Lcom/vitorpamplona/mls/framing/PrivateMessage;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;
+	public static synthetic fun openSenderData$default (Lcom/vitorpamplona/mls/framing/PrivateMessageCodec;Lcom/vitorpamplona/mls/framing/PrivateMessage;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lcom/vitorpamplona/mls/framing/PrivateMessageCodec$SenderData;
+	public final synthetic fun seal (Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/schedule/KeyNonceGeneration;[BI)Lcom/vitorpamplona/mls/framing/PrivateMessage;
+	public final fun seal (Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/schedule/KeyNonceGeneration;[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Lcom/vitorpamplona/mls/framing/PrivateMessage;
 	public static synthetic fun seal$default (Lcom/vitorpamplona/mls/framing/PrivateMessageCodec;Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/schedule/KeyNonceGeneration;[BIILjava/lang/Object;)Lcom/vitorpamplona/mls/framing/PrivateMessage;
+	public static synthetic fun seal$default (Lcom/vitorpamplona/mls/framing/PrivateMessageCodec;Lcom/vitorpamplona/mls/framing/FramedContent;[B[BLcom/vitorpamplona/mls/schedule/KeyNonceGeneration;[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lcom/vitorpamplona/mls/framing/PrivateMessage;
 }
 
 public final class com/vitorpamplona/mls/framing/PrivateMessageCodec$Opened {
@@ -448,6 +527,8 @@ public final class com/vitorpamplona/mls/group/DecryptedMessage {
 public final class com/vitorpamplona/mls/group/GroupView {
 	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
+	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;I)V
+	public final fun getCipherSuite ()I
 	public final fun getExtensions ()Ljava/util/List;
 	public final fun getLeafCount ()I
 	public final fun getMyLeafIndex ()I
@@ -495,6 +576,7 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun externalPub ()[B
 	public final fun forkComplement (Ljava/util/Collection;)Ljava/util/List;
 	public final fun formerExporterSecrets ()Ljava/util/Map;
+	public final fun getCipherSuite ()Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;
 	public final fun getClock ()Lkotlin/jvm/functions/Function0;
 	public final fun getEpoch ()J
 	public final fun getEpochAuthenticator ()[B
@@ -564,9 +646,13 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 }
 
 public final class com/vitorpamplona/mls/group/MlsGroup$Companion {
-	public final fun create ([B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[B)Lcom/vitorpamplona/mls/group/MlsGroup;
+	public final synthetic fun create ([B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[B)Lcom/vitorpamplona/mls/group/MlsGroup;
+	public final fun create ([B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Lcom/vitorpamplona/mls/group/MlsGroup;
 	public static synthetic fun create$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[BILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup;
+	public static synthetic fun create$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup;
+	public final fun createKeyPackage ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun createKeyPackage ([BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun externalJoin ([B[B[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;[BLjava/lang/Integer;Ljava/util/List;[B)Lcom/vitorpamplona/mls/messages/ExternalJoinResult;
 	public static synthetic fun externalJoin$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[B[B[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;[BLjava/lang/Integer;Ljava/util/List;[BILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/ExternalJoinResult;
@@ -580,7 +666,9 @@ public final class com/vitorpamplona/mls/group/MlsGroup$Companion {
 	public static synthetic fun restore$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup;
 	public final fun stageWelcome ([BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[BLkotlin/jvm/functions/Function1;)Lcom/vitorpamplona/mls/group/StagedWelcome;
 	public static synthetic fun stageWelcome$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[BLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/StagedWelcome;
-	public final fun verifyTreeParentHashesForJoin (Lcom/vitorpamplona/mls/tree/RatchetTree;)Ljava/lang/String;
+	public final synthetic fun verifyTreeParentHashesForJoin (Lcom/vitorpamplona/mls/tree/RatchetTree;)Ljava/lang/String;
+	public final fun verifyTreeParentHashesForJoin (Lcom/vitorpamplona/mls/tree/RatchetTree;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Ljava/lang/String;
+	public static synthetic fun verifyTreeParentHashesForJoin$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;Lcom/vitorpamplona/mls/tree/RatchetTree;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Ljava/lang/String;
 }
 
 public final class com/vitorpamplona/mls/group/MlsGroup$Companion$RequiredCapabilities {
@@ -773,6 +861,7 @@ public final class com/vitorpamplona/mls/group/PendingProposal {
 	public final fun getSenderType ()Lcom/vitorpamplona/mls/framing/SenderType;
 	public fun hashCode ()I
 	public final fun isFrom (I)Z
+	public final fun proposalRef (Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -1508,7 +1597,9 @@ public final class com/vitorpamplona/mls/schedule/KeyNonceGeneration {
 
 public final class com/vitorpamplona/mls/schedule/KeySchedule {
 	public static final field Companion Lcom/vitorpamplona/mls/schedule/KeySchedule$Companion;
-	public fun <init> ([B)V
+	public synthetic fun <init> ([B)V
+	public fun <init> ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)V
+	public synthetic fun <init> ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun deriveEpochSecrets ([B[B[B)Lcom/vitorpamplona/mls/schedule/EpochSecrets;
 	public static synthetic fun deriveEpochSecrets$default (Lcom/vitorpamplona/mls/schedule/KeySchedule;[B[B[BILjava/lang/Object;)Lcom/vitorpamplona/mls/schedule/EpochSecrets;
 	public final fun fromJoinerSecret ([B[B)Lcom/vitorpamplona/mls/schedule/EpochSecrets;
@@ -1516,17 +1607,25 @@ public final class com/vitorpamplona/mls/schedule/KeySchedule {
 }
 
 public final class com/vitorpamplona/mls/schedule/KeySchedule$Companion {
-	public final fun mlsExporter ([BLjava/lang/String;[BI)[B
-	public final fun mlsExporter ([B[B[BI)[B
-	public final fun pskSecret (Ljava/util/List;)[B
+	public final synthetic fun mlsExporter ([BLjava/lang/String;[BI)[B
+	public final fun mlsExporter ([BLjava/lang/String;[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public final synthetic fun mlsExporter ([B[B[BI)[B
+	public final fun mlsExporter ([B[B[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun mlsExporter$default (Lcom/vitorpamplona/mls/schedule/KeySchedule$Companion;[BLjava/lang/String;[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public static synthetic fun mlsExporter$default (Lcom/vitorpamplona/mls/schedule/KeySchedule$Companion;[B[B[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public final synthetic fun pskSecret (Ljava/util/List;)[B
+	public final fun pskSecret (Ljava/util/List;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun pskSecret$default (Lcom/vitorpamplona/mls/schedule/KeySchedule$Companion;Ljava/util/List;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
 }
 
 public final class com/vitorpamplona/mls/schedule/SecretTree {
 	public static final field Companion Lcom/vitorpamplona/mls/schedule/SecretTree$Companion;
 	public static final field DEFAULT_MAX_FORWARD_DISTANCE I
 	public static final field DEFAULT_OUT_OF_ORDER_TOLERANCE I
-	public fun <init> ([BIII)V
+	public synthetic fun <init> ([BIII)V
 	public synthetic fun <init> ([BIIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> ([BIIILcom/vitorpamplona/mls/crypto/MlsCipherSuite;)V
+	public synthetic fun <init> ([BIIILcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun applicationKeyNonceForGeneration (II)Lcom/vitorpamplona/mls/schedule/KeyNonceGeneration;
 	public final fun exportNodeSecrets ()Ljava/util/Map;
 	public final fun exportSenderStates ()Ljava/util/Map;
@@ -1799,8 +1898,12 @@ public final class com/vitorpamplona/mls/tree/RatchetTree {
 	public final fun setLeaf (ILcom/vitorpamplona/mls/tree/LeafNode;)V
 	public final fun setParent (ILcom/vitorpamplona/mls/tree/ParentNode;)V
 	public final fun snapshot ()Lcom/vitorpamplona/mls/tree/RatchetTree$Snapshot;
-	public final fun treeHash ()[B
-	public final fun treeHashWithLeafCount (I)[B
+	public final synthetic fun treeHash ()[B
+	public final fun treeHash (Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun treeHash$default (Lcom/vitorpamplona/mls/tree/RatchetTree;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public final synthetic fun treeHashWithLeafCount (I)[B
+	public final fun treeHashWithLeafCount (ILcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun treeHashWithLeafCount$default (Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
 	public final fun updateLeaf (ILcom/vitorpamplona/mls/tree/LeafNode;)V
 }
 
@@ -1815,17 +1918,33 @@ public final class com/vitorpamplona/mls/tree/TreeKem {
 	public static final field INSTANCE Lcom/vitorpamplona/mls/tree/TreeKem;
 	public final fun copathChild (II)I
 	public final fun copathResolutions (Lcom/vitorpamplona/mls/tree/RatchetTree;ILjava/util/Set;)Ljava/util/List;
-	public final fun decryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;IILcom/vitorpamplona/mls/messages/UpdatePath;Ljava/util/Set;[BLkotlin/jvm/functions/Function1;)Lcom/vitorpamplona/mls/tree/TreeKem$DecryptedPath;
+	public final fun decryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;IILcom/vitorpamplona/mls/messages/UpdatePath;Ljava/util/Set;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lkotlin/jvm/functions/Function1;)Lcom/vitorpamplona/mls/tree/TreeKem$DecryptedPath;
+	public final synthetic fun decryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;IILcom/vitorpamplona/mls/messages/UpdatePath;Ljava/util/Set;[BLkotlin/jvm/functions/Function1;)Lcom/vitorpamplona/mls/tree/TreeKem$DecryptedPath;
+	public static synthetic fun decryptPathSecrets$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;IILcom/vitorpamplona/mls/messages/UpdatePath;Ljava/util/Set;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/vitorpamplona/mls/tree/TreeKem$DecryptedPath;
 	public final fun encodeParentHashInput ([B[B[B)[B
-	public final fun encryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;Ljava/util/Set;[B)Ljava/util/List;
-	public final fun generate (Lcom/vitorpamplona/mls/tree/RatchetTree;I[B)Lcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;
+	public final synthetic fun encryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;Ljava/util/Set;[B)Ljava/util/List;
+	public final fun encryptPathSecrets (Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;Ljava/util/Set;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Ljava/util/List;
+	public static synthetic fun encryptPathSecrets$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;Ljava/util/Set;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Ljava/util/List;
+	public final fun generate (Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/crypto/MlsCipherSuite;[B)Lcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;
+	public final synthetic fun generate (Lcom/vitorpamplona/mls/tree/RatchetTree;I[B)Lcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;
+	public static synthetic fun generate$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;ILcom/vitorpamplona/mls/crypto/MlsCipherSuite;[BILjava/lang/Object;)Lcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;
 	public static synthetic fun generate$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;I[BILjava/lang/Object;)Lcom/vitorpamplona/mls/tree/TreeKem$GeneratedPath;
-	public final fun holdsKeyFor (Lcom/vitorpamplona/mls/tree/RatchetTree;I[B)Z
+	public final synthetic fun holdsKeyFor (Lcom/vitorpamplona/mls/tree/RatchetTree;I[B)Z
+	public final fun holdsKeyFor (Lcom/vitorpamplona/mls/tree/RatchetTree;I[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Z
+	public static synthetic fun holdsKeyFor$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;I[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Z
 	public final fun isInSubtree (II)Z
-	public final fun keysFromWelcomePathSecret (Lcom/vitorpamplona/mls/tree/RatchetTree;II[B)Ljava/util/Map;
-	public final fun mergePathKeys (Lcom/vitorpamplona/mls/tree/RatchetTree;ILjava/util/List;)[B
-	public final fun nextPathSecret ([B)[B
-	public final fun nodeKeyPair ([B)Lkotlin/Pair;
+	public final synthetic fun keysFromWelcomePathSecret (Lcom/vitorpamplona/mls/tree/RatchetTree;II[B)Ljava/util/Map;
+	public final fun keysFromWelcomePathSecret (Lcom/vitorpamplona/mls/tree/RatchetTree;II[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Ljava/util/Map;
+	public static synthetic fun keysFromWelcomePathSecret$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;II[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Ljava/util/Map;
+	public final synthetic fun mergePathKeys (Lcom/vitorpamplona/mls/tree/RatchetTree;ILjava/util/List;)[B
+	public final fun mergePathKeys (Lcom/vitorpamplona/mls/tree/RatchetTree;ILjava/util/List;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun mergePathKeys$default (Lcom/vitorpamplona/mls/tree/TreeKem;Lcom/vitorpamplona/mls/tree/RatchetTree;ILjava/util/List;Lcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public final synthetic fun nextPathSecret ([B)[B
+	public final fun nextPathSecret ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)[B
+	public static synthetic fun nextPathSecret$default (Lcom/vitorpamplona/mls/tree/TreeKem;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)[B
+	public final synthetic fun nodeKeyPair ([B)Lkotlin/Pair;
+	public final fun nodeKeyPair ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;)Lkotlin/Pair;
+	public static synthetic fun nodeKeyPair$default (Lcom/vitorpamplona/mls/tree/TreeKem;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lkotlin/Pair;
 }
 
 public final class com/vitorpamplona/mls/tree/TreeKem$DecryptedPath {

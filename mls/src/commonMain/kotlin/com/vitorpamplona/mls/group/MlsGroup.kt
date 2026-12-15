@@ -20,17 +20,14 @@
  */
 package com.vitorpamplona.mls.group
 
-import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.crypto.curve25519.Ed25519KeyPair
-import com.vitorpamplona.crypto.curve25519.X25519
-import com.vitorpamplona.crypto.mac.MacInstance
 import com.vitorpamplona.mls.InternalMlsApi
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentsList
-import com.vitorpamplona.mls.crypto.Hpke
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
+import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -198,6 +195,11 @@ public class MlsGroup private constructor(
     public val leafIndex: Int get() = myLeafIndex
     public val extensions: List<com.vitorpamplona.mls.tree.Extension> get() = groupContext.extensions
 
+    /** The group's ciphersuite (RFC 9420 §5.1): its `GroupContext.cipher_suite`. */
+    public val cipherSuite: MlsCipherSuite get() = MlsCipherSuite.forId(groupContext.cipherSuite)
+
+    private val suite: MlsCipherSuite get() = cipherSuite
+
     /**
      * True while our own leaf is still live in the tree.
      *
@@ -231,6 +233,7 @@ public class MlsGroup private constructor(
             identityAt = { memberIdentityHex(it) },
             capabilitiesAt = { tree.getLeaf(it)?.capabilities },
             leafAt = { tree.getLeaf(it) },
+            cipherSuite = groupContext.cipherSuite,
         )
 
     /**
@@ -457,7 +460,7 @@ public class MlsGroup private constructor(
         val iterator = pathPrivateKeys.entries.iterator()
         while (iterator.hasNext()) {
             val (node, key) = iterator.next()
-            if (node >= BinaryTree.nodeCount(maxOf(tree.leafCount, 1)) || !TreeKem.holdsKeyFor(tree, node, key)) iterator.remove()
+            if (node >= BinaryTree.nodeCount(maxOf(tree.leafCount, 1)) || !TreeKem.holdsKeyFor(tree, node, key, suite)) iterator.remove()
         }
     }
 
@@ -777,8 +780,8 @@ public class MlsGroup private constructor(
      * @return the Update proposal (already queued for the next commit)
      */
     public fun proposeSigningKeyRotation(): Proposal.Update {
-        val newSigKp = Ed25519.generateKeyPair()
-        val newEncKp = X25519.generateKeyPair()
+        val newSigKp = suite.generateSignatureKeyPair()
+        val newEncKp = suite.generateHpkeKeyPair()
 
         val currentLeaf = tree.getLeaf(myLeafIndex)
         val identity =
@@ -799,6 +802,7 @@ public class MlsGroup private constructor(
                 leafIndex = myLeafIndex,
                 capabilities = currentLeaf?.capabilities ?: policy.defaultLeafCapabilities,
                 leafExtensions = currentLeaf?.extensions ?: emptyList(),
+                suite = suite,
             )
 
         val proposal = Proposal.Update(newLeafNode)
@@ -896,7 +900,7 @@ public class MlsGroup private constructor(
      */
     public fun proposePsk(
         pskId: ByteArray,
-        pskNonce: ByteArray = MlsCryptoProvider.randomBytes(MlsCryptoProvider.HASH_OUTPUT_LENGTH),
+        pskNonce: ByteArray = suite.randomBytes(suite.hashLength),
     ): Proposal.Psk {
         val proposal = Proposal.Psk(PreSharedKeyId.External(pskId, pskNonce))
         pendingProposals.add(PendingProposal(proposal, myLeafIndex))
@@ -913,7 +917,7 @@ public class MlsGroup private constructor(
         pskEpoch: Long,
         pskGroupId: ByteArray = groupId,
         usage: Int = PreSharedKeyId.USAGE_APPLICATION,
-        pskNonce: ByteArray = MlsCryptoProvider.randomBytes(MlsCryptoProvider.HASH_OUTPUT_LENGTH),
+        pskNonce: ByteArray = suite.randomBytes(suite.hashLength),
     ): Proposal.Psk {
         val proposal = Proposal.Psk(PreSharedKeyId.Resumption(usage, pskGroupId, pskEpoch, pskNonce))
         pendingProposals.add(PendingProposal(proposal, myLeafIndex))
@@ -940,7 +944,7 @@ public class MlsGroup private constructor(
      * a reinitialization state and a new group must be created.
      */
     public fun proposeReInit(
-        newGroupId: ByteArray = MlsCryptoProvider.randomBytes(32),
+        newGroupId: ByteArray = suite.randomBytes(32),
         newVersion: Int = 1,
         newCipherSuite: Int = 1,
         newExtensions: List<Extension> = emptyList(),
@@ -972,10 +976,10 @@ public class MlsGroup private constructor(
         includeRatchetTreeInWelcome: Boolean = true,
     ): SuccessorGroup {
         val reinit = checkNotNull(reInitPending) { "No ReInit has been committed in this group" }
-        require(reinit.version == GroupValidation.MLS_VERSION && reinit.cipherSuite == GroupValidation.CIPHER_SUITE) {
-            "This engine implements only MLS 1.0 with ciphersuite 0x0001"
+        require(reinit.version == GroupValidation.MLS_VERSION && MlsCipherSuite.forIdOrNull(reinit.cipherSuite) != null) {
+            "This engine implements only MLS 1.0 with ciphersuites ${MlsCipherSuite.SUPPORTED_IDS.joinToString { "0x" + it.toString(16).padStart(4, '0') }}"
         }
-        return createSuccessor(reinit.groupId, reinit.extensions, PreSharedKeyId.USAGE_REINIT, keyPackages, includeRatchetTreeInWelcome)
+        return createSuccessor(reinit.groupId, reinit.extensions, PreSharedKeyId.USAGE_REINIT, keyPackages, includeRatchetTreeInWelcome, MlsCipherSuite.forId(reinit.cipherSuite))
     }
 
     /**
@@ -984,7 +988,7 @@ public class MlsGroup private constructor(
      */
     public fun branch(
         keyPackages: List<ByteArray>,
-        newGroupId: ByteArray = MlsCryptoProvider.randomBytes(32),
+        newGroupId: ByteArray = suite.randomBytes(32),
         extensions: List<Extension> = groupContext.extensions,
         includeRatchetTreeInWelcome: Boolean = true,
     ): SuccessorGroup = createSuccessor(newGroupId, extensions, PreSharedKeyId.USAGE_BRANCH, keyPackages, includeRatchetTreeInWelcome)
@@ -1050,7 +1054,7 @@ public class MlsGroup private constructor(
      */
     public fun reboot(
         keyPackages: List<ByteArray>,
-        newGroupId: ByteArray = MlsCryptoProvider.randomBytes(32),
+        newGroupId: ByteArray = suite.randomBytes(32),
         extensions: List<Extension> = groupContext.extensions,
         includeRatchetTreeInWelcome: Boolean = true,
     ): SuccessorGroup = createSuccessor(newGroupId, extensions, usage = null, keyPackages, includeRatchetTreeInWelcome)
@@ -1065,25 +1069,28 @@ public class MlsGroup private constructor(
         usage: Int?,
         keyPackages: List<ByteArray>,
         includeRatchetTreeInWelcome: Boolean,
+        newSuite: MlsCipherSuite = suite,
     ): SuccessorGroup {
         val myLeaf = checkNotNull(tree.getLeaf(myLeafIndex)) { "Not a member of this group" }
         val identity = (myLeaf.credential as? Credential.Basic)?.identity ?: throw IllegalStateException("Successor groups need a BasicCredential leaf")
         val successor =
             create(
                 identity = identity,
-                signingKey = signingPrivateKey,
+                // A ReInit into another suite needs a key of that suite's signature scheme.
+                signingKey = if (newSuite.id == suite.id) signingPrivateKey else null,
                 initialExtensions = extensions,
                 leafExtensions = myLeaf.extensions,
                 policy = policy,
                 capabilities = myLeaf.capabilities,
                 requiredCapabilities = null,
                 groupId = newGroupId,
+                cipherSuite = newSuite,
             )
         if (usage != null) {
             successor.pskStore[PreSharedKeyId.Resumption(PreSharedKeyId.USAGE_APPLICATION, groupId, epoch, ByteArray(0)).identityKey()] = epochSecrets.resumptionPsk
             successor.pendingProposals.add(
                 PendingProposal(
-                    Proposal.Psk(PreSharedKeyId.Resumption(usage, groupId, epoch, MlsCryptoProvider.randomBytes(MlsCryptoProvider.HASH_OUTPUT_LENGTH))),
+                    Proposal.Psk(PreSharedKeyId.Resumption(usage, groupId, epoch, newSuite.randomBytes(newSuite.hashLength))),
                     successor.myLeafIndex,
                 ),
             )
@@ -1268,12 +1275,12 @@ public class MlsGroup private constructor(
                 if (pending.isFrom(myLeafIndex)) {
                     ProposalOrRef.Inline(pending.proposal)
                 } else {
-                    ProposalOrRef.Reference(checkNotNull(pending.proposalRef))
+                    ProposalOrRef.Reference(checkNotNull(pending.proposalRef(suite)))
                 }
             }
 
         val applied = applyProposalList(proposals, committer = myLeafIndex)
-        val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) })
+        val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite)
 
         // RFC 9420 §12.4.1 requires a path for an empty commit and for Update,
         // Remove and GroupContextExtensions proposals; one is always allowed.
@@ -1286,16 +1293,16 @@ public class MlsGroup private constructor(
                 pendingSigningKey != null ||
                 proposals.any { it.proposal !is Proposal.SelfRemove }
 
-        var commitSecret = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+        var commitSecret = ByteArray(suite.hashLength)
         var generated: TreeKem.GeneratedPath? = null
         // Computed once, after the path merge: the provisional and the new
         // GroupContext share it.
-        val newTreeHash by lazy { tree.treeHash() }
+        val newTreeHash by lazy { tree.treeHash(suite) }
         val updatePath: UpdatePath? =
             if (needsPath) {
                 val previousLeaf = checkNotNull(tree.getLeaf(myLeafIndex)) { "Our leaf is blank" }
-                val gen = TreeKem.generate(tree, myLeafIndex)
-                val leafParentHash = TreeKem.mergePathKeys(tree, myLeafIndex, gen.nodeKeys.map { it.second })
+                val gen = TreeKem.generate(tree, myLeafIndex, suite)
+                val leafParentHash = TreeKem.mergePathKeys(tree, myLeafIndex, gen.nodeKeys.map { it.second }, suite)
 
                 // RFC 9420 §7.5: the UpdatePath leaf REPLACES ours. It is the
                 // same member, so everything that is not key material carries
@@ -1303,11 +1310,11 @@ public class MlsGroup private constructor(
                 // advertisement was queued. A signing-key rotation takes effect
                 // here, since our own Update proposal cannot be committed.
                 val effectiveSigningKey = pendingSigningKey ?: signingPrivateKey
-                val newEncKp = X25519.generateKeyPair()
+                val newEncKp = suite.generateHpkeKeyPair()
                 val newLeaf =
                     buildLeafNode(
                         encryptionKey = newEncKp.publicKey,
-                        signatureKey = Ed25519.publicFromPrivate(effectiveSigningKey),
+                        signatureKey = suite.signaturePublicKey(effectiveSigningKey),
                         identity = ByteArray(0),
                         credential = previousLeaf.credential,
                         source = LeafNodeSource.COMMIT,
@@ -1317,8 +1324,9 @@ public class MlsGroup private constructor(
                         parentHash = leafParentHash,
                         capabilities = pendingLeafAdvertisement?.first ?: previousLeaf.capabilities,
                         leafExtensions = pendingLeafAdvertisement?.second ?: previousLeaf.extensions,
+                        suite = suite,
                     )
-                GroupValidation.validateLeafNode(newLeaf, LeafNodeSource.COMMIT, groupId, myLeafIndex, tree, myLeafIndex, groupContext.extensions, policy, now = null)
+                GroupValidation.validateLeafNode(newLeaf, LeafNodeSource.COMMIT, groupId, myLeafIndex, tree, myLeafIndex, groupContext.extensions, policy, now = null, suite = suite)
                 tree.setLeaf(myLeafIndex, newLeaf)
                 // Receivers hold our replacement leaf to the app-component rule;
                 // refusing here keeps us from merging a commit every peer rejects.
@@ -1332,7 +1340,7 @@ public class MlsGroup private constructor(
                 // provisional GroupContext — new epoch, new tree hash, new
                 // extensions, the OLD confirmed transcript hash.
                 val provisional = groupContext.copy(epoch = preContext.epoch + 1, treeHash = newTreeHash).toTlsBytes()
-                val nodes = TreeKem.encryptPathSecrets(tree, myLeafIndex, gen, applied.addedLeaves.map { it.first }.toSet(), provisional)
+                val nodes = TreeKem.encryptPathSecrets(tree, myLeafIndex, gen, applied.addedLeaves.map { it.first }.toSet(), provisional, suite)
                 commitSecret = gen.commitSecret
                 generated = gen
                 UpdatePath(newLeaf, nodes)
@@ -1357,9 +1365,9 @@ public class MlsGroup private constructor(
                 body = commitBytes,
             )
         // The signature is part of the transcript hash, so sign first.
-        val signature = Framing.sign(preSigningKey, wireFormat, content, preContextBytes)
+        val signature = Framing.sign(preSigningKey, wireFormat, content, preContextBytes, suite)
         val confirmedTranscriptHash =
-            MlsCryptoProvider.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(wireFormat, content, signature))
+            suite.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(wireFormat, content, signature))
 
         rememberResumptionPsk()
         groupContext =
@@ -1368,13 +1376,13 @@ public class MlsGroup private constructor(
                 treeHash = newTreeHash,
                 confirmedTranscriptHash = confirmedTranscriptHash,
             )
-        epochSecrets = KeySchedule(groupContext.toTlsBytes()).deriveEpochSecrets(commitSecret, initSecret, pskSecret)
+        epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).deriveEpochSecrets(commitSecret, initSecret, pskSecret)
         initSecret = epochSecrets.initSecret
-        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount)
+        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount, suite)
         pushRetainedEpoch(retainedForThisEpoch)
 
-        val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash)
-        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag)
+        val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash, suite)
+        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag, suite)
 
         val framedCommitBytes =
             when (wireFormat) {
@@ -1382,12 +1390,12 @@ public class MlsGroup private constructor(
                     val keyNonce = preSecretTree.nextHandshakeKeyNonce(myLeafIndex)
                     MlsMessage
                         .fromPrivateMessage(
-                            PrivateMessageCodec.seal(content, signature, confirmationTag, keyNonce, preSecrets.senderDataSecret, paddingLength),
+                            PrivateMessageCodec.seal(content, signature, confirmationTag, keyNonce, preSecrets.senderDataSecret, paddingLength, suite = suite),
                         ).toTlsBytes()
                 }
 
                 else -> {
-                    val membershipTag = Framing.membershipTag(preSecrets.membershipKey, content, preContextBytes, signature, confirmationTag)
+                    val membershipTag = Framing.membershipTag(preSecrets.membershipKey, content, preContextBytes, signature, confirmationTag, suite)
                     MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, membershipTag)).toTlsBytes()
                 }
             }
@@ -1545,7 +1553,7 @@ public class MlsGroup private constructor(
             val update = p.proposal as? Proposal.Update ?: continue
             val leafIndex = p.senderLeafIndex
             val previous = checkNotNull(tree.getLeaf(leafIndex))
-            GroupValidation.validateLeafNode(update.leafNode, LeafNodeSource.UPDATE, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null)
+            GroupValidation.validateLeafNode(update.leafNode, LeafNodeSource.UPDATE, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null, suite = suite)
             require(!update.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) {
                 "Update proposal reuses leaf $leafIndex's encryption key"
             }
@@ -1666,7 +1674,7 @@ public class MlsGroup private constructor(
 
                 is Proposal.Psk -> {
                     require(pskIds.add(q.psk.identityKey())) { "Multiple PreSharedKey proposals for ${q.psk.identityKey()}" }
-                    require(q.psk.pskNonce.size == MlsCryptoProvider.HASH_OUTPUT_LENGTH) { "psk_nonce must be KDF.Nh bytes" }
+                    require(q.psk.pskNonce.size == suite.hashLength) { "psk_nonce must be KDF.Nh bytes" }
                     val psk = q.psk
                     if (psk is PreSharedKeyId.Resumption && psk.usage != PreSharedKeyId.USAGE_APPLICATION) {
                         // RFC 9420 §11: reinit and branch PSKs start a successor group.
@@ -1771,8 +1779,8 @@ public class MlsGroup private constructor(
         val keyNonce = secretTree.nextApplicationKeyNonce(myLeafIndex)
         sentKeys[keyNonce.generation] = keyNonce
         val content = ownContent(ContentType.APPLICATION, plaintext, authenticatedData)
-        val signature = Framing.sign(signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes())
-        val message = PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength)
+        val signature = Framing.sign(signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), suite)
+        val message = PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength, suite = suite)
         return MlsMessage.fromPrivateMessage(message).toTlsBytes()
     }
 
@@ -1818,18 +1826,18 @@ public class MlsGroup private constructor(
 
         val contextBytes = groupContext.toTlsBytes()
         val content = ownContent(ContentType.PROPOSAL, proposal.toTlsBytes(), authenticatedData)
-        val signature = Framing.sign(signingPrivateKey, wireFormat, content, contextBytes)
+        val signature = Framing.sign(signingPrivateKey, wireFormat, content, contextBytes, suite)
         val messageBytes =
             when (wireFormat) {
                 WireFormat.PRIVATE_MESSAGE -> {
                     val keyNonce = secretTree.nextHandshakeKeyNonce(myLeafIndex)
                     MlsMessage
-                        .fromPrivateMessage(PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength))
+                        .fromPrivateMessage(PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength, suite = suite))
                         .toTlsBytes()
                 }
 
                 else -> {
-                    val membershipTag = Framing.membershipTag(epochSecrets.membershipKey, content, contextBytes, signature, null)
+                    val membershipTag = Framing.membershipTag(epochSecrets.membershipKey, content, contextBytes, signature, null, suite)
                     MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, membershipTag)).toTlsBytes()
                 }
             }
@@ -1843,7 +1851,7 @@ public class MlsGroup private constructor(
         val staged = pendingProposals.indexOfFirst { it.proposal === proposal && it.isFrom(myLeafIndex) }
         if (staged >= 0) pendingProposals[staged] = pending else pendingProposals.add(pending)
         if (sentProposalMessages.size >= MAX_SENT_PROPOSAL_MESSAGES) sentProposalMessages.clear()
-        sentProposalMessages[Hex.encode(MlsCryptoProvider.hash(messageBytes))] = SentProposal(pending, authenticatedData)
+        sentProposalMessages[Hex.encode(suite.hash(messageBytes))] = SentProposal(pending, authenticatedData)
         return messageBytes
     }
 
@@ -1863,7 +1871,7 @@ public class MlsGroup private constructor(
     /** The pool entry [messageBytes] staged when we sent it, if it is our own proposal still pending. */
     private fun ownProposalEcho(messageBytes: ByteArray): SentProposal? {
         if (sentProposalMessages.isEmpty()) return null
-        val sent = sentProposalMessages[Hex.encode(MlsCryptoProvider.hash(messageBytes))] ?: return null
+        val sent = sentProposalMessages[Hex.encode(suite.hash(messageBytes))] ?: return null
         return sent.takeIf { s -> pendingProposals.any { it === s.pending } }
     }
 
@@ -1897,7 +1905,7 @@ public class MlsGroup private constructor(
         secretTree: SecretTree,
         allowOwnSentKeys: Boolean,
     ): PrivateMessageCodec.Opened {
-        val senderData = PrivateMessageCodec.openSenderData(privMsg, senderDataSecret)
+        val senderData = PrivateMessageCodec.openSenderData(privMsg, senderDataSecret, suite)
         val senderLeafIndex = senderData.leafIndex
 
         // RFC 9420 §6.3.2: the sender must be a member of the group.
@@ -1919,7 +1927,7 @@ public class MlsGroup private constructor(
                     ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.handshakeKeyNonceForGeneration(senderLeafIndex, senderData.generation)
                 }
             }
-        return PrivateMessageCodec.openContent(privMsg, senderData, keyNonce)
+        return PrivateMessageCodec.openContent(privMsg, senderData, keyNonce, suite)
     }
 
     /** Signature-checks an opened APPLICATION PrivateMessage against the given tree/context. */
@@ -1933,7 +1941,7 @@ public class MlsGroup private constructor(
             requireNotNull(tree.getLeaf(content.sender.leafIndex)) {
                 "Sender leaf is blank at index ${content.sender.leafIndex}"
             }
-        require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature)) {
+        require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
             "FramedContentTBS signature verification failed"
         }
         return DecryptedMessage(
@@ -1970,7 +1978,7 @@ public class MlsGroup private constructor(
         }
         val retained = retainedEpochs[index]
         val formerTree = formerTree(retained)
-        val formerSecrets = secretTreeFor(policy, retained.encryptionSecret, formerTree.leafCount)
+        val formerSecrets = secretTreeFor(policy, retained.encryptionSecret, formerTree.leafCount, suite)
         formerSecrets.importSenderStates(retained.senderRatchetStates)
         formerSecrets.importSkippedSecrets(retained.skippedApplicationSecrets, emptyMap())
         if (retained.nodeSecrets.isNotEmpty()) formerSecrets.importNodeSecrets(retained.nodeSecrets)
@@ -2058,7 +2066,7 @@ public class MlsGroup private constructor(
 
             ContentType.PROPOSAL -> {
                 val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
-                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature)) {
+                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
                     "FramedContentTBS signature verification failed on PrivateMessage proposal"
                 }
                 val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
@@ -2088,7 +2096,7 @@ public class MlsGroup private constructor(
             return ProcessedMessage.AppliedCommit(Sender(SenderType.MEMBER, myLeafIndex), epoch, removedSelf = false)
         }
         ownProposalEcho(messageBytes)?.let { sent ->
-            return ProcessedMessage.StagedProposal(sent.pending.proposal, Sender(SenderType.MEMBER, myLeafIndex), Framing.proposalRef(sent.pending.authenticatedContentBytes!!))
+            return ProcessedMessage.StagedProposal(sent.pending.proposal, Sender(SenderType.MEMBER, myLeafIndex), Framing.proposalRef(sent.pending.authenticatedContentBytes!!, suite))
         }
         return when (mlsMsg.wireFormat) {
             WireFormat.PRIVATE_MESSAGE -> {
@@ -2100,7 +2108,7 @@ public class MlsGroup private constructor(
 
                     ContentType.PROPOSAL -> {
                         val staged = checkNotNull(pending)
-                        ProcessedMessage.StagedProposal(staged.proposal, Sender(SenderType.MEMBER, decrypted.senderLeafIndex), Framing.proposalRef(staged.authenticatedContentBytes!!))
+                        ProcessedMessage.StagedProposal(staged.proposal, Sender(SenderType.MEMBER, decrypted.senderLeafIndex), Framing.proposalRef(staged.authenticatedContentBytes!!, suite))
                     }
 
                     ContentType.COMMIT -> {
@@ -2118,7 +2126,7 @@ public class MlsGroup private constructor(
 
                     ContentType.PROPOSAL -> {
                         val pending = receivePublicProposal(pubMsg)
-                        ProcessedMessage.StagedProposal(pending.proposal, pubMsg.sender, Framing.proposalRef(pending.authenticatedContentBytes!!))
+                        ProcessedMessage.StagedProposal(pending.proposal, pubMsg.sender, Framing.proposalRef(pending.authenticatedContentBytes!!, suite))
                     }
 
                     ContentType.COMMIT -> {
@@ -2238,7 +2246,7 @@ public class MlsGroup private constructor(
                     require(index in 0 until tree.leafCount) { "Invalid sender leaf index: $index" }
                     val leaf = requireNotNull(tree.getLeaf(index)) { "Sender leaf is blank at index $index" }
                     require(signature.isNotEmpty()) { "FramedContentTBS signature missing on commit from leaf $index" }
-                    require(Framing.verify(leaf.signatureKey, wireFormat, content, preContextBytes, signature)) {
+                    require(Framing.verify(leaf.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
                         "Invalid FramedContentTBS signature on commit from leaf $index"
                     }
                     index
@@ -2247,7 +2255,7 @@ public class MlsGroup private constructor(
                 SenderType.NEW_MEMBER_COMMIT -> {
                     require(wireFormat == WireFormat.PUBLIC_MESSAGE) { "An external commit is a PublicMessage" }
                     val path = requireNotNull(commit.updatePath) { "An external commit MUST carry an UpdatePath" }
-                    require(Framing.verify(path.leafNode.signatureKey, wireFormat, content, preContextBytes, signature)) {
+                    require(Framing.verify(path.leafNode.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
                         "Invalid FramedContentTBS signature on external commit"
                     }
                     null
@@ -2302,7 +2310,7 @@ public class MlsGroup private constructor(
         // someone into our old leaf.
         val removesUs = !observer && (myLeafIndex in applied.removedLeaves || !isLocalMember())
         val followsKeySchedule = !observer && !removesUs
-        val pskSecret = if (followsKeySchedule) KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }) else ByteArray(0)
+        val pskSecret = if (followsKeySchedule) KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite) else ByteArray(0)
         // The external init secret comes from THIS epoch's external key pair.
         val externalInitSecret = if (followsKeySchedule) applied.externalInit?.let { deriveExternalInitSecret(it.kemOutput) } else null
 
@@ -2310,9 +2318,9 @@ public class MlsGroup private constructor(
         require(updatePath != null || !applied.pathRequired) { "Commit is missing its required UpdatePath (RFC 9420 §12.4.2)" }
         // The new tree's hash, computed once the tree stops changing (after the
         // path merge) and used for the provisional and the new GroupContext.
-        val newTreeHash by lazy { tree.treeHash() }
+        val newTreeHash by lazy { tree.treeHash(suite) }
 
-        var commitSecret = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+        var commitSecret = ByteArray(suite.hashLength)
         // An external commit's committer is the leaf its path adds.
         var joinerLeafIndex = -1
         if (updatePath != null) {
@@ -2321,7 +2329,7 @@ public class MlsGroup private constructor(
                 // The joiner takes the leftmost blank leaf, or extends the tree.
                 senderLeafIndex = (0 until tree.leafCount).firstOrNull { tree.getLeaf(it) == null } ?: tree.leafCount
                 joinerLeafIndex = senderLeafIndex
-                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, senderLeafIndex, tree, null, groupContext.extensions, policy, now = null)
+                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, senderLeafIndex, tree, null, groupContext.extensions, policy, now = null, suite = suite)
                 // A resync replaces a member's earlier leaf, and must be the same member.
                 applied.resyncedLeaf?.let { old -> policy.validateCredentialSuccession(old.credential, updatePath.leafNode.credential) }
                 policy.authorizeExternalCommit(view(), updatePath.leafNode, applied.resyncedLeaf)
@@ -2331,7 +2339,7 @@ public class MlsGroup private constructor(
             } else {
                 senderLeafIndex = committer
                 val previous = checkNotNull(tree.getLeaf(committer))
-                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, committer, tree, committer, groupContext.extensions, policy, now = null)
+                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, committer, tree, committer, groupContext.extensions, policy, now = null, suite = suite)
                 require(!updatePath.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) {
                     "UpdatePath leaf reuses the committer's encryption key"
                 }
@@ -2342,7 +2350,7 @@ public class MlsGroup private constructor(
                 enforceRequiredAppComponents(requiredAppComponents(), emptySet(), mapOf(committer to previous))
             }
 
-            val expectedLeafParentHash = TreeKem.mergePathKeys(tree, senderLeafIndex, updatePath.nodes.map { it.encryptionKey })
+            val expectedLeafParentHash = TreeKem.mergePathKeys(tree, senderLeafIndex, updatePath.nodes.map { it.encryptionKey }, suite)
             require((updatePath.leafNode.parentHash ?: ByteArray(0)).contentEquals(expectedLeafParentHash)) {
                 "Parent hash verification failed for UpdatePath"
             }
@@ -2358,6 +2366,7 @@ public class MlsGroup private constructor(
                         updatePath = updatePath,
                         excludedLeaves = applied.addedLeaves.map { it.first }.toSet(),
                         groupContext = provisional,
+                        suite = suite,
                         privateKeyFor = ::privateKeyFor,
                     )
                 pathPrivateKeys.putAll(decrypted.nodePrivateKeys)
@@ -2372,7 +2381,7 @@ public class MlsGroup private constructor(
         policy.validateResultingState(parentExtensions, resolved, committer ?: joinerLeafIndex, view())
 
         val confirmedTranscriptHash =
-            MlsCryptoProvider.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(wireFormat, content, signature))
+            suite.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(wireFormat, content, signature))
 
         if (removesUs) {
             // The tree we keep shows the commit that took us out; nothing else follows.
@@ -2386,7 +2395,7 @@ public class MlsGroup private constructor(
         if (observer) {
             // Everything public about the new epoch, on the committer's word for the tag.
             groupContext = groupContext.copy(epoch = epoch + 1, treeHash = newTreeHash, confirmedTranscriptHash = confirmedTranscriptHash)
-            interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag)
+            interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag, suite)
             applied.reInit?.let { reInitPending = it }
             pendingProposals.clear()
             return
@@ -2399,19 +2408,19 @@ public class MlsGroup private constructor(
                 treeHash = newTreeHash,
                 confirmedTranscriptHash = confirmedTranscriptHash,
             )
-        epochSecrets = KeySchedule(groupContext.toTlsBytes()).deriveEpochSecrets(commitSecret, externalInitSecret ?: initSecret, pskSecret)
+        epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).deriveEpochSecrets(commitSecret, externalInitSecret ?: initSecret, pskSecret)
         initSecret = epochSecrets.initSecret
         commitSecret.fill(0)
         externalInitSecret?.fill(0)
 
         // The last line of defense: a committer with a valid signing key but a
         // forged tree or key schedule cannot produce this tag.
-        val expectedTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash)
+        val expectedTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash, suite)
         require(constantTimeEquals(confirmationTag, expectedTag)) {
             "Confirmation tag verification failed"
         }
-        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, expectedTag)
-        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount)
+        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, expectedTag, suite)
+        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount, suite)
         pushRetainedEpoch(checkNotNull(retainedForThisEpoch))
 
         applied.reInit?.let { reInitPending = it }
@@ -2452,7 +2461,7 @@ public class MlsGroup private constructor(
      * AuthenticatedContent they came in); one we staged and never sent has
      * none, since nobody else holds it to reference.
      */
-    private fun findPendingProposal(ref: ByteArray): PendingProposal? = pendingProposals.find { it.proposalRef?.contentEquals(ref) == true }
+    private fun findPendingProposal(ref: ByteArray): PendingProposal? = pendingProposals.find { it.proposalRef(suite)?.contentEquals(ref) == true }
 
     // --- Proposal Reception ---
 
@@ -2486,14 +2495,14 @@ public class MlsGroup private constructor(
                 val senderLeafIndex = pubMsg.sender.leafIndex
                 require(senderLeafIndex in 0 until tree.leafCount) { "Sender leaf index $senderLeafIndex out of range" }
                 val senderLeaf = requireNotNull(tree.getLeaf(senderLeafIndex)) { "Sender leaf is blank at index $senderLeafIndex" }
-                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, contextBytes, pubMsg.signature)) {
+                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, contextBytes, pubMsg.signature, suite)) {
                     "Invalid FramedContentTBS signature on PublicMessage proposal from leaf $senderLeafIndex"
                 }
                 val membershipTag =
                     requireNotNull(pubMsg.membershipTag) {
                         "PublicMessage proposal from leaf $senderLeafIndex is missing membership_tag"
                     }
-                require(observer || constantTimeEquals(Framing.membershipTag(epochSecrets.membershipKey, content, contextBytes, pubMsg.signature, null), membershipTag)) {
+                require(observer || constantTimeEquals(Framing.membershipTag(epochSecrets.membershipKey, content, contextBytes, pubMsg.signature, null, suite), membershipTag)) {
                     "Invalid membership_tag on PublicMessage proposal from leaf $senderLeafIndex"
                 }
             }
@@ -2502,14 +2511,14 @@ public class MlsGroup private constructor(
                 val externalSenders = externalSenders()
                 val index = pubMsg.sender.leafIndex
                 require(index in externalSenders.indices) { "Unknown external sender $index" }
-                require(Framing.verify(externalSenders[index].signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature)) {
+                require(Framing.verify(externalSenders[index].signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature, suite)) {
                     "Invalid FramedContentTBS signature on proposal from external sender $index"
                 }
             }
 
             SenderType.NEW_MEMBER_PROPOSAL -> {
                 val add = content.proposal() as? Proposal.Add ?: throw IllegalArgumentException("A new_member_proposal sender may only propose its own Add")
-                require(Framing.verify(add.keyPackage.leafNode.signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature)) {
+                require(Framing.verify(add.keyPackage.leafNode.signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature, suite)) {
                     "Invalid FramedContentTBS signature on new member's Add proposal"
                 }
             }
@@ -2570,7 +2579,7 @@ public class MlsGroup private constructor(
 
             is Proposal.Update -> {
                 val previous = checkNotNull(tree.getLeaf(sender.leafIndex))
-                GroupValidation.validateLeafNode(proposal.leafNode, LeafNodeSource.UPDATE, groupId, sender.leafIndex, tree, sender.leafIndex, groupContext.extensions, policy, now = null)
+                GroupValidation.validateLeafNode(proposal.leafNode, LeafNodeSource.UPDATE, groupId, sender.leafIndex, tree, sender.leafIndex, groupContext.extensions, policy, now = null, suite = suite)
                 require(!proposal.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) { "Update proposal reuses the leaf's encryption key" }
                 policy.validateCredentialSuccession(previous.credential, proposal.leafNode.credential)
             }
@@ -2580,7 +2589,7 @@ public class MlsGroup private constructor(
             }
 
             is Proposal.Psk -> {
-                require(proposal.psk.pskNonce.size == MlsCryptoProvider.HASH_OUTPUT_LENGTH) { "psk_nonce must be KDF.Nh bytes" }
+                require(proposal.psk.pskNonce.size == suite.hashLength) { "psk_nonce must be KDF.Nh bytes" }
             }
 
             is Proposal.ReInit -> {
@@ -2601,7 +2610,7 @@ public class MlsGroup private constructor(
         policy.authorizeProposal(view(), pending)
 
         // The same message delivered twice stages once.
-        val ref = Framing.proposalRef(authenticatedContent)
+        val ref = Framing.proposalRef(authenticatedContent, suite)
         findPendingProposal(ref)?.let { return it }
         pendingProposals.add(pending)
         return pending
@@ -2635,7 +2644,7 @@ public class MlsGroup private constructor(
         label: String,
         context: ByteArray,
         length: Int,
-    ): ByteArray = KeySchedule.mlsExporter(epochSecrets.exporterSecret, label, context, length)
+    ): ByteArray = KeySchedule.mlsExporter(epochSecrets.exporterSecret, label, context, length, suite)
 
     // --- External Join Support (RFC 9420 Section 8.3, 12.4.3.2) ---
 
@@ -2646,7 +2655,7 @@ public class MlsGroup private constructor(
      * external_priv, external_pub = KEM.DeriveKeyPair(external_secret)
      */
     public fun externalPub(): ByteArray {
-        val kp = Hpke.deriveKeyPair(epochSecrets.externalSecret)
+        val kp = suite.deriveHpkeKeyPair(epochSecrets.externalSecret)
         return kp.publicKey
     }
 
@@ -2680,11 +2689,11 @@ public class MlsGroup private constructor(
             GroupInfo(
                 groupContext = groupContext,
                 extensions = extensions,
-                confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, groupContext.confirmedTranscriptHash),
+                confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, groupContext.confirmedTranscriptHash, suite),
                 signer = myLeafIndex,
                 signature = ByteArray(0),
             )
-        return unsigned.copy(signature = MlsCryptoProvider.signWithLabel(signingPrivateKey, "GroupInfoTBS", unsigned.encodeTbs()))
+        return unsigned.copy(signature = suite.signWithLabel(signingPrivateKey, "GroupInfoTBS", unsigned.encodeTbs()))
     }
 
     private fun exportTreeBytesInternal(): ByteArray {
@@ -2698,12 +2707,8 @@ public class MlsGroup private constructor(
      * Used by existing members when processing an external commit.
      */
     internal fun deriveExternalInitSecret(kemOutput: ByteArray): ByteArray {
-        val externalKp = Hpke.deriveKeyPair(epochSecrets.externalSecret)
-        val context = Hpke.setupBaseRExport(kemOutput, externalKp.privateKey, ByteArray(0))
-        return context.export(
-            "MLS 1.0 external init secret".encodeToByteArray(),
-            MlsCryptoProvider.HASH_OUTPUT_LENGTH,
-        )
+        val externalKp = suite.deriveHpkeKeyPair(epochSecrets.externalSecret)
+        return suite.hpkeExportReceiver(kemOutput, externalKp.privateKey, ByteArray(0), "MLS 1.0 external init secret".encodeToByteArray(), suite.hashLength)
     }
 
     /**
@@ -2711,7 +2716,7 @@ public class MlsGroup private constructor(
      * [proposals], resolved from this group's PSKs. Zeros when there are none.
      */
     @InternalMlsApi
-    public fun computePskSecret(proposals: List<Proposal>): ByteArray = KeySchedule.pskSecret(proposals.filterIsInstance<Proposal.Psk>().map { it.psk to requirePsk(it.psk) })
+    public fun computePskSecret(proposals: List<Proposal>): ByteArray = KeySchedule.pskSecret(proposals.filterIsInstance<Proposal.Psk>().map { it.psk to requirePsk(it.psk) }, suite)
 
     /**
      * Verify the membership_tag on a PublicMessage (RFC 9420 Section 6.2).
@@ -2726,9 +2731,7 @@ public class MlsGroup private constructor(
         authenticatedContentBytes: ByteArray,
         membershipTag: ByteArray,
     ): Boolean {
-        val mac = MacInstance("HmacSHA256", epochSecrets.membershipKey)
-        mac.update(authenticatedContentBytes)
-        val expectedTag = mac.doFinal()
+        val expectedTag = suite.mac(epochSecrets.membershipKey, authenticatedContentBytes)
         return constantTimeEquals(expectedTag, membershipTag)
     }
 
@@ -2816,7 +2819,7 @@ public class MlsGroup private constructor(
         if (membershipTag.isEmpty()) return false
         val confirmationTag = pubMsg.confirmationTag ?: return false
         if (pubMsg.sender.senderType != SenderType.MEMBER) return false
-        val expected = Framing.membershipTag(epochSecrets.membershipKey, pubMsg.framedContent(), groupContext.toTlsBytes(), pubMsg.signature, confirmationTag)
+        val expected = Framing.membershipTag(epochSecrets.membershipKey, pubMsg.framedContent(), groupContext.toTlsBytes(), pubMsg.signature, confirmationTag, suite)
         return constantTimeEquals(expected, membershipTag)
     }
 
@@ -2981,8 +2984,8 @@ public class MlsGroup private constructor(
         includeRatchetTree: Boolean,
     ): ByteArray {
         val groupInfo = signedGroupInfo(includeRatchetTree, includeExternalPub = false)
-        val (welcomeKey, welcomeNonce) = welcomeKeyNonce(epochSecrets.welcomeSecret)
-        val encryptedGroupInfo = MlsCryptoProvider.aeadEncrypt(welcomeKey, welcomeNonce, ByteArray(0), groupInfo.toTlsBytes())
+        val (welcomeKey, welcomeNonce) = welcomeKeyNonce(epochSecrets.welcomeSecret, suite)
+        val encryptedGroupInfo = suite.aeadEncrypt(welcomeKey, welcomeNonce, ByteArray(0), groupInfo.toTlsBytes())
 
         val secrets =
             addedMembers.map { (leafIndex, kp) ->
@@ -2993,7 +2996,7 @@ public class MlsGroup private constructor(
                         psks = psks,
                     )
                 // The HPKE context is the encrypted_group_info (RFC 9420 §12.4.3.1).
-                val sealed = MlsCryptoProvider.encryptWithLabel(kp.initKey, "Welcome", encryptedGroupInfo, groupSecrets.toTlsBytes())
+                val sealed = suite.encryptWithLabel(kp.initKey, "Welcome", encryptedGroupInfo, groupSecrets.toTlsBytes())
                 EncryptedGroupSecrets(kp.reference(), sealed)
             }
 
@@ -3021,27 +3024,47 @@ public class MlsGroup private constructor(
             capabilities: Capabilities,
         ): Capabilities = if (policy.greaseCapabilities) Grease.addTo(capabilities) else capabilities
 
+        /**
+         * [capabilities] with [suite] listed in its ciphersuites (RFC 9420
+         * §7.2: a leaf lists the group's suite). 0x0001 leaves are returned
+         * as given, so a 0x0001 leaf stays byte-for-byte what it was.
+         */
+        internal fun withSuite(
+            capabilities: Capabilities,
+            suite: MlsCipherSuite,
+        ): Capabilities =
+            if (suite.id == MlsCipherSuite.DEFAULT.id || suite.id in capabilities.ciphersuites) {
+                capabilities
+            } else {
+                capabilities.copy(ciphersuites = listOf(suite.id) + capabilities.ciphersuites)
+            }
+
         /** A SecretTree with [policy]'s ratchet limits. */
         private fun secretTreeFor(
             policy: MlsGroupPolicy,
             encryptionSecret: ByteArray,
             leafCount: Int,
-        ) = SecretTree(encryptionSecret, leafCount, policy.maxForwardRatchetDistance, policy.outOfOrderTolerance)
+            suite: MlsCipherSuite,
+        ) = SecretTree(encryptionSecret, leafCount, policy.maxForwardRatchetDistance, policy.outOfOrderTolerance, suite)
 
         private fun interimTranscriptHashOf(
             confirmedTranscriptHash: ByteArray,
             confirmationTag: ByteArray,
+            suite: MlsCipherSuite,
         ): ByteArray {
             val w = TlsWriter()
             w.putBytes(confirmedTranscriptHash)
             w.putOpaqueVarInt(confirmationTag)
-            return MlsCryptoProvider.hash(w.toByteArray())
+            return suite.hash(w.toByteArray())
         }
 
         /** The AEAD key and nonce that seal a Welcome's GroupInfo. */
-        private fun welcomeKeyNonce(welcomeSecret: ByteArray): Pair<ByteArray, ByteArray> =
-            MlsCryptoProvider.expandWithLabel(welcomeSecret, "key", ByteArray(0), MlsCryptoProvider.AEAD_KEY_LENGTH) to
-                MlsCryptoProvider.expandWithLabel(welcomeSecret, "nonce", ByteArray(0), MlsCryptoProvider.AEAD_NONCE_LENGTH)
+        private fun welcomeKeyNonce(
+            welcomeSecret: ByteArray,
+            suite: MlsCipherSuite,
+        ): Pair<ByteArray, ByteArray> =
+            suite.expandWithLabel(welcomeSecret, "key", ByteArray(0), suite.aeadKeyLength) to
+                suite.expandWithLabel(welcomeSecret, "nonce", ByteArray(0), suite.aeadNonceLength)
 
         /**
          * Compute confirmation_tag = MAC(confirmation_key, confirmed_transcript_hash).
@@ -3050,11 +3073,8 @@ public class MlsGroup private constructor(
         private fun computeConfirmationTag(
             confirmationKey: ByteArray,
             confirmedTranscriptHash: ByteArray,
-        ): ByteArray {
-            val mac = MacInstance("HmacSHA256", confirmationKey)
-            mac.update(confirmedTranscriptHash)
-            return mac.doFinal()
-        }
+            suite: MlsCipherSuite,
+        ): ByteArray = suite.mac(confirmationKey, confirmedTranscriptHash)
 
         // RFC 9420 §13.3 IANA registry: 0x0003 is required_capabilities.
         // (0x0002 is ratchet_tree — putting it here makes GroupContext
@@ -3209,7 +3229,13 @@ public class MlsGroup private constructor(
          * it.
          */
         @InternalMlsApi
-        public fun verifyTreeParentHashesForJoin(tree: RatchetTree): String? {
+        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        public fun verifyTreeParentHashesForJoin(tree: RatchetTree): String? = verifyTreeParentHashesForJoin(tree, MlsCipherSuite.DEFAULT)
+
+        public fun verifyTreeParentHashesForJoin(
+            tree: RatchetTree,
+            suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        ): String? {
             if (tree.leafCount == 0) return null
             for (parentIdx in tree.parentNodeIndices()) {
                 val key = tree.parentEncryptionKeyOf(parentIdx) ?: continue
@@ -3219,11 +3245,11 @@ public class MlsGroup private constructor(
                 val rightIdx = BinaryTree.right(parentIdx)
 
                 fun hashWithSibling(siblingIdx: Int) =
-                    MlsCryptoProvider.hash(
+                    suite.hash(
                         encodeParentHashInput(
                             encryptionKey = key,
                             parentHash = storedParentHash,
-                            originalSiblingTreeHash = tree.originalTreeHash(siblingIdx, excluded),
+                            originalSiblingTreeHash = tree.originalTreeHash(siblingIdx, excluded, suite),
                         ),
                     )
 
@@ -3246,6 +3272,18 @@ public class MlsGroup private constructor(
             }
             return null
         }
+
+        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        public fun create(
+            identity: ByteArray,
+            signingKey: ByteArray? = null,
+            initialExtensions: List<Extension> = emptyList(),
+            leafExtensions: List<Extension> = emptyList(),
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            capabilities: Capabilities = policy.defaultLeafCapabilities,
+            requiredCapabilities: Extension? = policy.defaultRequiredCapabilities,
+            groupId: ByteArray? = null,
+        ): MlsGroup = create(identity, signingKey, initialExtensions, leafExtensions, policy, capabilities, requiredCapabilities, groupId, MlsCipherSuite.DEFAULT)
 
         /**
          * Create a new MLS group with a single member (the creator).
@@ -3288,15 +3326,18 @@ public class MlsGroup private constructor(
              * group would not publish.
              */
             groupId: ByteArray? = null,
+            /**
+             * The group's ciphersuite (RFC 9420 §5.1). 0x0001 unless the
+             * binding picks another one the engine implements
+             * ([MlsCipherSuite.SUPPORTED]); every member's leaf must list it.
+             */
+            cipherSuite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
         ): MlsGroup {
-            val sigKp =
-                signingKey?.let { key ->
-                    val pub = Ed25519.publicFromPrivate(key)
-                    Ed25519KeyPair(key, pub)
-                } ?: Ed25519.generateKeyPair()
+            val suite = cipherSuite
+            val sigKp = signingKey?.let { key -> suite.signatureKeyPair(key) } ?: suite.generateSignatureKeyPair()
 
-            val encKp = X25519.generateKeyPair()
-            val newGroupId = groupId ?: MlsCryptoProvider.randomBytes(32)
+            val encKp = suite.generateHpkeKeyPair()
+            val newGroupId = groupId ?: suite.randomBytes(32)
 
             val leafNode =
                 buildLeafNode(
@@ -3305,14 +3346,15 @@ public class MlsGroup private constructor(
                     identity = identity,
                     source = LeafNodeSource.KEY_PACKAGE,
                     signingKey = sigKp.privateKey,
-                    capabilities = greased(policy, capabilities),
+                    capabilities = greased(policy, withSuite(capabilities, suite)),
                     leafExtensions = leafExtensions,
+                    suite = suite,
                 )
 
             val tree = RatchetTree(1)
             tree.setLeaf(0, leafNode)
 
-            val treeHash = tree.treeHash()
+            val treeHash = tree.treeHash(suite)
             // Start with required_capabilities, when the profile has any, plus
             // whatever the caller wants baked into epoch 0 — typically the
             // binding's own group-metadata extension, so a later joiner can read
@@ -3321,6 +3363,7 @@ public class MlsGroup private constructor(
             GroupValidation.validateExtensions(baseExtensions + initialExtensions, GroupValidation.ExtensionContext.GROUP_CONTEXT)
             val groupContext =
                 GroupContext(
+                    cipherSuite = suite.id,
                     groupId = newGroupId,
                     epoch = 0,
                     treeHash = treeHash,
@@ -3329,11 +3372,11 @@ public class MlsGroup private constructor(
                 )
 
             // RFC 9420 §11: the first epoch secret is a fresh random value.
-            val seed = MlsCryptoProvider.randomBytes(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            val epochSecrets = KeySchedule(groupContext.toTlsBytes()).deriveEpochSecrets(ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH), seed)
+            val seed = suite.randomBytes(suite.hashLength)
+            val epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).deriveEpochSecrets(ByteArray(suite.hashLength), seed)
             seed.fill(0)
 
-            val secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, 1)
+            val secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, 1, suite)
 
             return MlsGroup(
                 groupContext = groupContext,
@@ -3352,7 +3395,7 @@ public class MlsGroup private constructor(
                 // older keeps its empty one until its first commit: repairing it
                 // on restore would fork an observer saved alongside it, which
                 // cannot redo the hash without the tag.
-                interimTranscriptHash = interimTranscriptHashOf(ByteArray(0), computeConfirmationTag(epochSecrets.confirmationKey, ByteArray(0))),
+                interimTranscriptHash = interimTranscriptHashOf(ByteArray(0), computeConfirmationTag(epochSecrets.confirmationKey, ByteArray(0), suite), suite),
                 policy = policy,
             )
         }
@@ -3437,6 +3480,7 @@ public class MlsGroup private constructor(
             require(welcome.cipherSuite == bundle.keyPackage.cipherSuite) {
                 "Welcome ciphersuite ${welcome.cipherSuite} doesn't match KeyPackage ciphersuite ${bundle.keyPackage.cipherSuite}"
             }
+            val suite = MlsCipherSuite.forId(welcome.cipherSuite)
 
             val myRef = bundle.keyPackage.reference()
             val mySecrets =
@@ -3445,7 +3489,7 @@ public class MlsGroup private constructor(
 
             // The HPKE context is the encrypted_group_info field of the Welcome.
             val gsBytes =
-                MlsCryptoProvider.decryptWithLabel(
+                suite.decryptWithLabel(
                     bundle.initPrivateKey,
                     "Welcome",
                     welcome.encryptedGroupInfo,
@@ -3462,10 +3506,11 @@ public class MlsGroup private constructor(
                     groupSecrets.psks.map { id ->
                         id to (psks(id) ?: throw IllegalStateException("PSK not available: ${id.identityKey()}"))
                     },
+                    suite,
                 )
-            val memberSecret = MlsCryptoProvider.hkdfExtract(groupSecrets.joinerSecret, pskSecret)
-            val (welcomeKey, welcomeNonce) = welcomeKeyNonce(MlsCryptoProvider.deriveSecret(memberSecret, "welcome"))
-            val groupInfoBytes = MlsCryptoProvider.aeadDecrypt(welcomeKey, welcomeNonce, ByteArray(0), welcome.encryptedGroupInfo)
+            val memberSecret = suite.hkdfExtract(groupSecrets.joinerSecret, pskSecret)
+            val (welcomeKey, welcomeNonce) = welcomeKeyNonce(suite.deriveSecret(memberSecret, "welcome"), suite)
+            val groupInfoBytes = suite.aeadDecrypt(welcomeKey, welcomeNonce, ByteArray(0), welcome.encryptedGroupInfo)
             // Spent: the decoded GroupSecrets hold copies of what is still needed.
             gsBytes.fill(0)
             memberSecret.fill(0)
@@ -3505,6 +3550,7 @@ public class MlsGroup private constructor(
                     identityAt = { leaf -> (tree.getLeaf(leaf)?.credential as? Credential.Basic)?.identity?.let { Hex.encode(it) } },
                     capabilitiesAt = { tree.getLeaf(it)?.capabilities },
                     leafAt = { tree.getLeaf(it) },
+                    cipherSuite = groupContext.cipherSuite,
                 ),
                 groupInfo.signer,
                 groupInfo.extensions,
@@ -3517,11 +3563,11 @@ public class MlsGroup private constructor(
             }
             successorOf?.verifySuccessor(groupContext, tree, groupSecrets.psks)
 
-            val epochSecrets = KeySchedule(groupContext.toTlsBytes()).fromJoinerSecret(groupSecrets.joinerSecret, pskSecret)
+            val epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).fromJoinerSecret(groupSecrets.joinerSecret, pskSecret)
 
             // The confirmation tag binds the epoch secrets we derived to the
             // signed transcript.
-            val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, groupContext.confirmedTranscriptHash)
+            val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, groupContext.confirmedTranscriptHash, suite)
             require(constantTimeEquals(groupInfo.confirmationTag, confirmationTag)) {
                 "GroupInfo confirmation_tag does not match joiner-derived confirmation_key"
             }
@@ -3532,11 +3578,11 @@ public class MlsGroup private constructor(
                     tree = tree,
                     myLeafIndex = myLeafIndex,
                     epochSecrets = epochSecrets,
-                    secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount),
+                    secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount, suite),
                     initSecret = epochSecrets.initSecret,
                     signingPrivateKey = bundle.signaturePrivateKey,
                     encryptionPrivateKey = bundle.encryptionPrivateKey,
-                    interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, confirmationTag),
+                    interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, confirmationTag, suite),
                     policy = policy,
                 )
             // When the commit that added us carried an UpdatePath, its path
@@ -3544,7 +3590,7 @@ public class MlsGroup private constructor(
             // private keys above that ancestor — our subtree is already merged,
             // so the next commit addresses us there.
             groupSecrets.pathSecret?.let { pathSecret ->
-                joined.pathPrivateKeys.putAll(TreeKem.keysFromWelcomePathSecret(tree, groupInfo.signer, myLeafIndex, pathSecret))
+                joined.pathPrivateKeys.putAll(TreeKem.keysFromWelcomePathSecret(tree, groupInfo.signer, myLeafIndex, pathSecret, suite))
             }
             return StagedWelcome(joined, groupInfo.signer, groupSecrets.psks)
         }
@@ -3584,10 +3630,43 @@ public class MlsGroup private constructor(
             capabilities: Capabilities = policy.defaultLeafCapabilities,
             keyPackageExtensions: List<Extension> = emptyList(),
             lifetime: Lifetime? = null,
+        ): KeyPackageBundle =
+            createKeyPackage(
+                identity = identity,
+                cipherSuite = MlsCipherSuite.DEFAULT,
+                policy = policy,
+                leafSignatureKeyPair = leafSignatureKeyPair?.let { SignatureKeyPair(it.privateKey, it.publicKey) },
+                leafExtensions = leafExtensions,
+                capabilities = capabilities,
+                keyPackageExtensions = keyPackageExtensions,
+                lifetime = lifetime,
+            )
+
+        /**
+         * Create a KeyPackage for [cipherSuite] (RFC 9420 §10), as the
+         * overload above does for 0x0001. The leaf lists [cipherSuite] in its
+         * capabilities, added in front when [capabilities] lacks it; a
+         * [leafSignatureKeyPair] must be one of the suite's signature scheme.
+         */
+        public fun createKeyPackage(
+            identity: ByteArray,
+            cipherSuite: MlsCipherSuite,
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            leafSignatureKeyPair: SignatureKeyPair? = null,
+            leafExtensions: List<Extension> = emptyList(),
+            capabilities: Capabilities = policy.defaultLeafCapabilities,
+            keyPackageExtensions: List<Extension> = emptyList(),
+            lifetime: Lifetime? = null,
         ): KeyPackageBundle {
-            val initKp = X25519.generateKeyPair()
-            val encKp = X25519.generateKeyPair()
-            val sigKp = leafSignatureKeyPair ?: Ed25519.generateKeyPair()
+            val suite = cipherSuite
+            if (leafSignatureKeyPair != null) {
+                require(leafSignatureKeyPair.publicKey.size == suite.signaturePublicKeyLength) {
+                    "Leaf signature key of ${leafSignatureKeyPair.publicKey.size} bytes does not match ciphersuite ${suite.name}"
+                }
+            }
+            val initKp = suite.generateHpkeKeyPair()
+            val encKp = suite.generateHpkeKeyPair()
+            val sigKp = leafSignatureKeyPair ?: suite.generateSignatureKeyPair()
 
             val leafNode =
                 buildLeafNode(
@@ -3596,13 +3675,15 @@ public class MlsGroup private constructor(
                     identity = identity,
                     source = LeafNodeSource.KEY_PACKAGE,
                     signingKey = sigKp.privateKey,
-                    capabilities = greased(policy, capabilities),
+                    capabilities = greased(policy, withSuite(capabilities, suite)),
                     leafExtensions = leafExtensions,
                     lifetime = lifetime,
+                    suite = suite,
                 )
 
             val unsigned =
                 MlsKeyPackage(
+                    cipherSuite = suite.id,
                     initKey = initKp.publicKey,
                     leafNode = leafNode,
                     extensions = keyPackageExtensions,
@@ -3610,7 +3691,7 @@ public class MlsGroup private constructor(
                 )
             val kp =
                 unsigned.copy(
-                    signature = MlsCryptoProvider.signWithLabel(sigKp.privateKey, "KeyPackageTBS", unsigned.encodeTbs()),
+                    signature = suite.signWithLabel(sigKp.privateKey, "KeyPackageTBS", unsigned.encodeTbs()),
                 )
 
             return KeyPackageBundle(kp, initKp.privateKey, encKp.privateKey, sigKp.privateKey)
@@ -3639,27 +3720,28 @@ public class MlsGroup private constructor(
             val groupInfo = decodeGroupInfo(groupInfoBytes)
             val groupContext = groupInfo.groupContext
             GroupValidation.validateExtensions(groupInfo.extensions, GroupValidation.ExtensionContext.GROUP_INFO)
-            require(groupContext.version == GroupValidation.MLS_VERSION && groupContext.cipherSuite == GroupValidation.CIPHER_SUITE) {
+            require(groupContext.version == GroupValidation.MLS_VERSION && MlsCipherSuite.forIdOrNull(groupContext.cipherSuite) != null) {
                 "Unsupported group version ${groupContext.version} / ciphersuite ${groupContext.cipherSuite}"
             }
+            val suite = MlsCipherSuite.forId(groupContext.cipherSuite)
             val tree = treeFrom(groupInfo, ratchetTree)
             val signerLeaf = requireNotNull(tree.getLeaf(groupInfo.signer)) { "GroupInfo signer leaf ${groupInfo.signer} is blank" }
             require(groupInfo.verifySignature(signerLeaf.signatureKey)) { "Invalid GroupInfo signature" }
             GroupValidation.validateTree(tree, groupContext, policy)
 
             // No secrets: the engine never derives a key from these.
-            val none = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            val epochSecrets = KeySchedule(groupContext.toTlsBytes()).deriveEpochSecrets(none, none, none)
+            val none = ByteArray(suite.hashLength)
+            val epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).deriveEpochSecrets(none, none, none)
             return MlsGroup(
                 groupContext = groupContext,
                 tree = tree,
                 myLeafIndex = -1,
                 epochSecrets = epochSecrets,
-                secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount),
+                secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount, suite),
                 initSecret = none,
                 signingPrivateKey = ByteArray(0),
                 encryptionPrivateKey = ByteArray(0),
-                interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, groupInfo.confirmationTag),
+                interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, groupInfo.confirmationTag, suite),
                 policy = policy,
                 observer = true,
             )
@@ -3722,9 +3804,10 @@ public class MlsGroup private constructor(
             val groupInfo = decodeGroupInfo(groupInfoBytes)
             val groupContext = groupInfo.groupContext
             GroupValidation.validateExtensions(groupInfo.extensions, GroupValidation.ExtensionContext.GROUP_INFO)
-            require(groupContext.version == GroupValidation.MLS_VERSION && groupContext.cipherSuite == GroupValidation.CIPHER_SUITE) {
+            require(groupContext.version == GroupValidation.MLS_VERSION && MlsCipherSuite.forIdOrNull(groupContext.cipherSuite) != null) {
                 "Unsupported group version ${groupContext.version} / ciphersuite ${groupContext.cipherSuite}"
             }
+            val suite = MlsCipherSuite.forId(groupContext.cipherSuite)
             val tree = treeFrom(groupInfo, ratchetTree)
 
             val signerLeaf =
@@ -3739,30 +3822,28 @@ public class MlsGroup private constructor(
                     ?: throw IllegalArgumentException("GroupInfo missing external_pub extension")
             val externalPub = GroupValidation.externalPubKey(externalPubData)
 
-            val sigKp =
-                signingKey?.let { key -> Ed25519KeyPair(key, Ed25519.publicFromPrivate(key)) } ?: Ed25519.generateKeyPair()
+            val sigKp = signingKey?.let { key -> suite.signatureKeyPair(key) } ?: suite.generateSignatureKeyPair()
 
             // RFC 9420 §8.3: the joiner's init_secret comes from an HPKE export
             // to the group's external public key.
-            val (kemOutput, exportContext) = Hpke.setupBaseSExport(externalPub, ByteArray(0))
-            val externalInitSecret = exportContext.export("MLS 1.0 external init secret".encodeToByteArray(), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+            val (kemOutput, externalInitSecret) = suite.hpkeExportSender(externalPub, ByteArray(0), "MLS 1.0 external init secret".encodeToByteArray(), suite.hashLength)
 
             // The joiner runs the same proposal pipeline as every member, on a
             // group object that holds only what the GroupInfo says — so the
             // rules it applies are the ones the members will apply.
-            val unusedSecrets = KeySchedule(groupContext.toTlsBytes()).fromJoinerSecret(ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH))
+            val unusedSecrets = KeySchedule(groupContext.toTlsBytes(), suite).fromJoinerSecret(ByteArray(suite.hashLength))
             val joiner =
                 MlsGroup(
                     groupContext = groupContext,
                     tree = tree,
                     myLeafIndex = -1,
                     epochSecrets = unusedSecrets,
-                    secretTree = SecretTree(ByteArray(0), tree.leafCount),
+                    secretTree = SecretTree(ByteArray(0), tree.leafCount, suite = suite),
                     initSecret = externalInitSecret,
                     signingPrivateKey = sigKp.privateKey,
                     encryptionPrivateKey = ByteArray(0),
                     // Epoch 0 included: a new group's interim hash follows from its tag too (see create).
-                    interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, groupInfo.confirmationTag),
+                    interimTranscriptHash = interimTranscriptHashOf(groupContext.confirmedTranscriptHash, groupInfo.confirmationTag, suite),
                     policy = policy,
                 )
             for ((id, value) in psks) joiner.pskStore[id.identityKey()] = value
@@ -3771,7 +3852,7 @@ public class MlsGroup private constructor(
                     kemOutput = kemOutput,
                     signingKeyPair = sigKp,
                     credential = Credential.Basic(identity),
-                    capabilities = greased(policy, capabilities),
+                    capabilities = greased(policy, withSuite(capabilities, suite)),
                     leafExtensions = leafExtensions,
                     resyncLeafIndex = resyncLeafIndex,
                     psks = psks.map { it.first },
@@ -3806,8 +3887,9 @@ public class MlsGroup private constructor(
             policy: MlsGroupPolicy,
             observer: Boolean,
         ): MlsGroup {
+            val suite = MlsCipherSuite.forId(state.groupContext.cipherSuite)
             val tree = RatchetTree.decodeTls(TlsReader(state.treeBytes))
-            val secretTree = secretTreeFor(policy, state.encryptionSecret, tree.leafCount)
+            val secretTree = secretTreeFor(policy, state.encryptionSecret, tree.leafCount, suite)
             secretTree.importSenderStates(state.senderRatchetStates)
             secretTree.importSkippedSecrets(state.skippedApplicationSecrets, state.skippedHandshakeSecrets)
             if (state.nodeSecrets.isNotEmpty()) secretTree.importNodeSecrets(state.nodeSecrets)
@@ -3858,6 +3940,7 @@ public class MlsGroup private constructor(
             lifetime: Lifetime? = null,
             /** The leaf's credential; a BasicCredential of [identity] when null. */
             credential: Credential? = null,
+            suite: MlsCipherSuite,
         ): LeafNode {
             val unsigned =
                 LeafNode(
@@ -3891,7 +3974,7 @@ public class MlsGroup private constructor(
                 )
 
             val tbs = unsigned.encodeTbs(groupId, leafIndex)
-            val signature = MlsCryptoProvider.signWithLabel(signingKey, "LeafNodeTBS", tbs)
+            val signature = suite.signWithLabel(signingKey, "LeafNodeTBS", tbs)
 
             return unsigned.copy(signature = signature)
         }
@@ -3908,7 +3991,7 @@ public class MlsGroup private constructor(
      */
     private fun buildExternalCommit(
         kemOutput: ByteArray,
-        signingKeyPair: Ed25519KeyPair,
+        signingKeyPair: SignatureKeyPair,
         credential: Credential,
         capabilities: Capabilities,
         leafExtensions: List<Extension>,
@@ -3925,9 +4008,9 @@ public class MlsGroup private constructor(
         val proposals = inline.map { PendingProposal(it, 0, senderType = SenderType.NEW_MEMBER_COMMIT) }
 
         val applied = applyProposalList(proposals, committer = null)
-        val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) })
+        val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite)
 
-        val encKp = X25519.generateKeyPair()
+        val encKp = suite.generateHpkeKeyPair()
         val leafIndex = (0 until tree.leafCount).firstOrNull { tree.getLeaf(it) == null } ?: tree.leafCount
         val placeholder =
             buildLeafNode(
@@ -3941,12 +4024,13 @@ public class MlsGroup private constructor(
                 leafIndex = leafIndex,
                 capabilities = capabilities,
                 leafExtensions = leafExtensions,
+                suite = suite,
             )
         check(tree.addLeaf(placeholder) == leafIndex)
         myLeafIndex = leafIndex
 
-        val generated = TreeKem.generate(tree, leafIndex)
-        val leafParentHash = TreeKem.mergePathKeys(tree, leafIndex, generated.nodeKeys.map { it.second })
+        val generated = TreeKem.generate(tree, leafIndex, suite)
+        val leafParentHash = TreeKem.mergePathKeys(tree, leafIndex, generated.nodeKeys.map { it.second }, suite)
         val leaf =
             buildLeafNode(
                 encryptionKey = encKp.publicKey,
@@ -3960,18 +4044,19 @@ public class MlsGroup private constructor(
                 parentHash = leafParentHash,
                 capabilities = capabilities,
                 leafExtensions = leafExtensions,
+                suite = suite,
             )
         tree.setLeaf(leafIndex, leaf)
-        GroupValidation.validateLeafNode(leaf, LeafNodeSource.COMMIT, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null)
+        GroupValidation.validateLeafNode(leaf, LeafNodeSource.COMMIT, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null, suite = suite)
         applied.resyncedLeaf?.let { old -> policy.validateCredentialSuccession(old.credential, credential) }
         enforceRequiredAppComponents(requiredAppComponents(), emptySet(), mapOf(leafIndex to null))
         policy.validateResultingState(preContext.extensions, proposals, leafIndex, view())
         encryptionPrivateKey = encKp.privateKey
         pathPrivateKeys.putAll(generated.privateKeysByNode())
 
-        val newTreeHash = tree.treeHash()
+        val newTreeHash = tree.treeHash(suite)
         val provisional = groupContext.copy(epoch = preContext.epoch + 1, treeHash = newTreeHash).toTlsBytes()
-        val nodes = TreeKem.encryptPathSecrets(tree, leafIndex, generated, emptySet(), provisional)
+        val nodes = TreeKem.encryptPathSecrets(tree, leafIndex, generated, emptySet(), provisional, suite)
         val commitBytes = Commit(inline.map { ProposalOrRef.Inline(it) }, UpdatePath(leaf, nodes)).toTlsBytes()
 
         // RFC 9420 §12.4.3.2: signed by the new member, sender new_member_commit,
@@ -3985,9 +4070,9 @@ public class MlsGroup private constructor(
                 contentType = ContentType.COMMIT,
                 body = commitBytes,
             )
-        val signature = Framing.sign(signingKeyPair.privateKey, WireFormat.PUBLIC_MESSAGE, content, preContextBytes)
+        val signature = Framing.sign(signingKeyPair.privateKey, WireFormat.PUBLIC_MESSAGE, content, preContextBytes, suite)
         val confirmedTranscriptHash =
-            MlsCryptoProvider.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(WireFormat.PUBLIC_MESSAGE, content, signature))
+            suite.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(WireFormat.PUBLIC_MESSAGE, content, signature))
 
         groupContext =
             groupContext.copy(
@@ -3996,11 +4081,11 @@ public class MlsGroup private constructor(
                 confirmedTranscriptHash = confirmedTranscriptHash,
             )
         // initSecret was seeded with the external init secret (RFC 9420 §8.3).
-        epochSecrets = KeySchedule(groupContext.toTlsBytes()).deriveEpochSecrets(generated.commitSecret, initSecret, pskSecret)
+        epochSecrets = KeySchedule(groupContext.toTlsBytes(), suite).deriveEpochSecrets(generated.commitSecret, initSecret, pskSecret)
         initSecret = epochSecrets.initSecret
-        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount)
-        val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash)
-        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag)
+        secretTree = secretTreeFor(policy, epochSecrets.encryptionSecret, tree.leafCount, suite)
+        val confirmationTag = computeConfirmationTag(epochSecrets.confirmationKey, confirmedTranscriptHash, suite)
+        interimTranscriptHash = interimTranscriptHashOf(confirmedTranscriptHash, confirmationTag, suite)
 
         val framed = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, membershipTag = null)).toTlsBytes()
         return commitBytes to framed
@@ -4099,8 +4184,11 @@ public data class PendingProposal(
     /** Whether the member at [leafIndex] sent this proposal. */
     public fun isFrom(leafIndex: Int): Boolean = senderType == SenderType.MEMBER && senderLeafIndex == leafIndex
 
-    /** Its RFC 9420 §5.2 ProposalRef, hashed once; null for one never sent. */
+    /** Its RFC 9420 §5.2 ProposalRef under ciphersuite `0x0001`, hashed once; null for one never sent. */
     val proposalRef: ByteArray? by lazy { authenticatedContentBytes?.let { Framing.proposalRef(it) } }
+
+    /** Its RFC 9420 §5.2 ProposalRef under [suite]'s hash; null for one never sent. */
+    public fun proposalRef(suite: MlsCipherSuite): ByteArray? = if (suite === MlsCipherSuite.DEFAULT) proposalRef else authenticatedContentBytes?.let { Framing.proposalRef(it, suite) }
 }
 
 public data class DecryptedMessage(

@@ -21,7 +21,7 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.codec.TlsReader
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.messages.GroupContext
 import com.vitorpamplona.mls.messages.MlsKeyPackage
 import com.vitorpamplona.mls.tree.BinaryTree
@@ -44,7 +44,7 @@ internal object GroupValidation {
     /** Protocol version mls10. */
     const val MLS_VERSION = 1
 
-    /** The only ciphersuite this engine implements. */
+    /** The default ciphersuite; [MlsCipherSuite.SUPPORTED] lists every one the engine implements. */
     const val CIPHER_SUITE = 1
 
     /**
@@ -127,6 +127,8 @@ internal object GroupValidation {
         now: Long?,
         /** False when the caller checks the whole tree's uniqueness and credential support at once. */
         againstMembers: Boolean = true,
+        /** The group's ciphersuite: the leaf is signed under it and must list it. */
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ) {
         policy.validateCredential(leaf.credential, leaf.signatureKey)
 
@@ -142,13 +144,13 @@ internal object GroupValidation {
             } else {
                 leaf.encodeTbs(groupId, requireNotNull(leafIndex) { "an ${leaf.leafNodeSource} leaf is signed for a leaf index" })
             }
-        require(MlsCryptoProvider.verifyWithLabel(leaf.signatureKey, "LeafNodeTBS", tbs, leaf.signature)) {
+        require(suite.verifyWithLabel(leaf.signatureKey, "LeafNodeTBS", tbs, leaf.signature)) {
             "Invalid LeafNode signature"
         }
 
         val caps = leaf.capabilities
         require(MLS_VERSION in caps.versions) { "LeafNode does not support MLS protocol version 1" }
-        require(CIPHER_SUITE in caps.ciphersuites) { "LeafNode does not support ciphersuite 0x0001" }
+        require(suite.id in caps.ciphersuites) { "LeafNode does not support ciphersuite 0x${suite.id.toString(16).padStart(4, '0')}" }
 
         MlsGroup.findRequiredCapabilities(groupExtensions)?.let { req ->
             MlsGroup.requireCapabilitiesMeetRequirements(caps, req, "LeafNode")
@@ -196,10 +198,11 @@ internal object GroupValidation {
      * The HPKE key an `external_pub` extension carries. RFC 9420 §12.4.3.2
      * encodes it as opaque<V>, but ts-mls and mls-kmp 1.2 write the bare key;
      * a suite-1 key alone is 32 bytes, which no opaque<V> of a 32-byte key
-     * can be, so both read unambiguously.
+     * can be, so both read unambiguously. The same holds for every supported
+     * suite's key size (X-Wing's 1216 bytes against 1218 with its prefix).
      */
     fun externalPubKey(extensionData: ByteArray): ByteArray {
-        if (extensionData.size == MlsCryptoProvider.KEM_PUBLIC_KEY_LENGTH) return extensionData
+        if (MlsCipherSuite.SUPPORTED.any { extensionData.size == it.kemPublicKeyLength }) return extensionData
         val reader = TlsReader(extensionData)
         return reader.readOpaqueVarInt().also { reader.requireFullyConsumed("external_pub") }
     }
@@ -232,7 +235,7 @@ internal object GroupValidation {
             "KeyPackage init_key equals its leaf's encryption_key"
         }
         validateExtensions(keyPackage.extensions, ExtensionContext.KEY_PACKAGE)
-        validateLeafNode(keyPackage.leafNode, LeafNodeSource.KEY_PACKAGE, groupContext.groupId, null, tree, null, groupContext.extensions, policy, now)
+        validateLeafNode(keyPackage.leafNode, LeafNodeSource.KEY_PACKAGE, groupContext.groupId, null, tree, null, groupContext.extensions, policy, now, suite = MlsCipherSuite.forId(groupContext.cipherSuite))
     }
 
     /**
@@ -251,8 +254,9 @@ internal object GroupValidation {
     ) {
         require(tree.leafCount > 0) { "ratchet_tree is empty" }
         validateExtensions(groupContext.extensions, ExtensionContext.GROUP_CONTEXT)
-        require(tree.treeHash().contentEquals(groupContext.treeHash)) { "GroupInfo tree_hash does not match ratchet_tree" }
-        MlsGroup.verifyTreeParentHashesForJoin(tree)?.let { reason ->
+        val suite = MlsCipherSuite.forId(groupContext.cipherSuite)
+        require(tree.treeHash(suite).contentEquals(groupContext.treeHash)) { "GroupInfo tree_hash does not match ratchet_tree" }
+        MlsGroup.verifyTreeParentHashesForJoin(tree, suite)?.let { reason ->
             throw IllegalStateException("ratchet_tree fails parent_hash validation: $reason")
         }
 
@@ -262,7 +266,7 @@ internal object GroupValidation {
         val signatureKeys = mutableSetOf<String>()
         for (i in 0 until tree.leafCount) {
             val leaf = tree.getLeaf(i) ?: continue
-            validateLeafNode(leaf, null, groupContext.groupId, i, tree, i, groupContext.extensions, policy, now = null, againstMembers = false)
+            validateLeafNode(leaf, null, groupContext.groupId, i, tree, i, groupContext.extensions, policy, now = null, againstMembers = false, suite = suite)
             credentialTypes.add(leaf.credential.credentialType)
             require(
                 signatureKeys.add(

@@ -21,6 +21,7 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.messages.CommitResult
 import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.mls.tree.Capabilities
@@ -337,7 +338,19 @@ public class GroupView(
     private val identityAt: (Int) -> String?,
     private val capabilitiesAt: (Int) -> Capabilities?,
     private val leafAt: (Int) -> LeafNode?,
+    /** The group's ciphersuite id (RFC 9420 §5.1), which a leaf's per-suite data is checked under. */
+    public val cipherSuite: Int,
 ) {
+    /** A view of a `0x0001` group, for callers built before [cipherSuite] existed. */
+    public constructor(
+        extensions: List<Extension>,
+        leafCount: Int,
+        myLeafIndex: Int,
+        identityAt: (Int) -> String?,
+        capabilitiesAt: (Int) -> Capabilities?,
+        leafAt: (Int) -> LeafNode?,
+    ) : this(extensions, leafCount, myLeafIndex, identityAt, capabilitiesAt, leafAt, MlsCipherSuite.DEFAULT.id)
+
     /** A view whose [leafNode] is always null, for callers built before it existed. */
     public constructor(
         extensions: List<Extension>,

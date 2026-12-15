@@ -14,7 +14,11 @@ Welcome, and the `app_data_dictionary` component carrier from
 `draft-ietf-mls-extensions-10`.
 
 It implements ciphersuite `0x0001`
-(`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`) and runs on JVM, Android, iOS
+(`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`, the default) and the post-quantum hybrid
+`0x0020` (`MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44`,
+draft-ietf-mls-pq-ciphersuites: X-Wing, ChaCha20-Poly1305, SHA-384, ML-DSA-44), chosen per group
+with `MlsCipherSuite` (`MlsGroup.create(cipherSuite = …)`, `MlsGroup.createKeyPackage(…,
+cipherSuite = …)`; a Welcome, GroupInfo or ReInit names its own). It runs on JVM, Android, iOS
 (arm64 and simulator), macOS (arm64) and Linux (x64).
 
 It is the engine under [Amethyst](https://github.com/vitorpamplona/amethyst)'s two MLS

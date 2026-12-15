@@ -23,10 +23,10 @@
 package com.vitorpamplona.mls.interopclient
 
 import com.google.protobuf.ByteString
-import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.mls.InternalMlsApi
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -171,8 +171,14 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
         identity: ByteArray,
     ): Int = members.firstOrNull { identityOf(it.second)?.contentEquals(identity) == true }?.first ?: throw IllegalArgumentException("No member ${identity.decodeToString()}")
 
-    private fun newKeyPackage(identity: ByteArray): Pair<Int, KeyPackageBundle> {
-        val bundle = MlsGroup.createKeyPackage(identity)
+    /** The engine's suite [id], or UNIMPLEMENTED for one it does not run. */
+    private fun suiteOf(id: Int): MlsCipherSuite = MlsCipherSuite.forIdOrNull(id) ?: throw UnsupportedOperationException("Ciphersuite $id is not supported")
+
+    private fun newKeyPackage(
+        identity: ByteArray,
+        suite: MlsCipherSuite,
+    ): Pair<Int, KeyPackageBundle> {
+        val bundle = MlsGroup.createKeyPackage(identity, suite)
         val id = id()
         transactions[id] = Transaction(bundle)
         return id to bundle
@@ -209,15 +215,15 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
     override fun supportedCiphersuites(
         request: SupportedCiphersuitesRequest,
         observer: StreamObserver<SupportedCiphersuitesResponse>,
-    ): Unit = call(observer) { SupportedCiphersuitesResponse.newBuilder().addCiphersuites(1).build() }
+    ): Unit = call(observer) { SupportedCiphersuitesResponse.newBuilder().addAllCiphersuites(MlsCipherSuite.SUPPORTED_IDS).build() }
 
     override fun createGroup(
         request: CreateGroupRequest,
         observer: StreamObserver<CreateGroupResponse>,
     ): Unit =
         call(observer) {
-            require(request.cipherSuite == 1) { "Only ciphersuite 1" }
-            val group = MlsGroup.create(request.identity.toByteArray(), policy = policy(request.encryptHandshake), groupId = request.groupId.toByteArray().takeIf { it.isNotEmpty() })
+            val suite = suiteOf(request.cipherSuite)
+            val group = MlsGroup.create(request.identity.toByteArray(), policy = policy(request.encryptHandshake), groupId = request.groupId.toByteArray().takeIf { it.isNotEmpty() }, cipherSuite = suite)
             val id = id()
             groups[id] = group
             CreateGroupResponse.newBuilder().setStateId(id).build()
@@ -228,8 +234,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
         observer: StreamObserver<CreateKeyPackageResponse>,
     ): Unit =
         call(observer) {
-            require(request.cipherSuite == 1) { "Only ciphersuite 1" }
-            val (id, bundle) = newKeyPackage(request.identity.toByteArray())
+            val (id, bundle) = newKeyPackage(request.identity.toByteArray(), suiteOf(request.cipherSuite))
             CreateKeyPackageResponse
                 .newBuilder()
                 .setTransactionId(id)
@@ -273,13 +278,11 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
             val tree = request.ratchetTree.toByteArray().takeIf { it.isNotEmpty() }
             val identity = request.identity.toByteArray()
             val resync = if (request.removePrior) leafOf(PublicGroup.fromGroupInfo(info, ratchetTree = tree).members(), identity) else null
+            // psk_nonce is KDF.Nh bytes of the group's suite (48 for 0x0020).
+            val suite = suiteOf(groupInfoOf(info).groupContext.cipherSuite)
             val psks =
                 request.psksList.map {
-                    PreSharedKeyId.External(
-                        it.pskId.toByteArray(),
-                        com.vitorpamplona.mls.crypto.MlsCryptoProvider
-                            .randomBytes(32),
-                    ) to it.pskSecret.toByteArray()
+                    PreSharedKeyId.External(it.pskId.toByteArray(), suite.randomBytes(suite.hashLength)) to it.pskSecret.toByteArray()
                 }
             val joined = MlsGroup.externalJoin(info, identity, policy = policy(request.encryptHandshake), ratchetTree = tree, resyncLeafIndex = resync, psks = psks)
             for (p in request.psksList) joined.group.registerPsk(p.pskId.toByteArray(), p.pskSecret.toByteArray())
@@ -495,7 +498,8 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
     /** After the ReInit commit: a KeyPackage for the successor group, held under a reinit id. */
     private fun reinitPending(group: MlsGroup): HandleReInitCommitResponse {
         val identity = identityOf(group.members().first { it.first == group.leafIndex }.second) ?: ByteArray(0)
-        val bundle = MlsGroup.createKeyPackage(identity)
+        val suite = group.reInitPending?.let { suiteOf(it.cipherSuite) } ?: group.cipherSuite
+        val bundle = MlsGroup.createKeyPackage(identity, suite)
         val id = id()
         reinits[id] = ReInitPending(group, bundle)
         return HandleReInitCommitResponse
@@ -613,7 +617,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
     ): ByteArray {
         val ctx = info.groupContext
         val content = FramedContent(ctx.groupId, ctx.epoch, sender, ByteArray(0), ContentType.PROPOSAL, proposal.toTlsBytes())
-        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, null)
+        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, null, suiteOf(ctx.cipherSuite))
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, null)).toTlsBytes()
     }
 
@@ -623,7 +627,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
     ): Unit =
         call(observer) {
             val info = groupInfoOf(request.groupInfo.toByteArray())
-            val (id, bundle) = newKeyPackage(request.identity.toByteArray())
+            val (id, bundle) = newKeyPackage(request.identity.toByteArray(), suiteOf(info.groupContext.cipherSuite))
             val message = outsiderProposal(info, Sender(SenderType.NEW_MEMBER_PROPOSAL), Proposal.Add(bundle.keyPackage), bundle.signaturePrivateKey)
             NewMemberAddProposalResponse
                 .newBuilder()
@@ -640,8 +644,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
         observer: StreamObserver<CreateExternalSignerResponse>,
     ): Unit =
         call(observer) {
-            require(request.cipherSuite == 1) { "Only ciphersuite 1" }
-            val kp = Ed25519.generateKeyPair()
+            val kp = suiteOf(request.cipherSuite).generateSignatureKeyPair()
             val identity = request.identity.toByteArray()
             val id = id()
             signers[id] = Signer(identity, kp.privateKey, kp.publicKey)
@@ -704,11 +707,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
 
                     "externalPSK" -> {
                         Proposal.Psk(
-                            PreSharedKeyId.External(
-                                d.pskId.toByteArray(),
-                                com.vitorpamplona.mls.crypto.MlsCryptoProvider
-                                    .randomBytes(32),
-                            ),
+                            PreSharedKeyId.External(d.pskId.toByteArray(), suiteOf(ctx.cipherSuite).let { it.randomBytes(it.hashLength) }),
                         )
                     }
 
@@ -718,8 +717,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
                                 PreSharedKeyId.USAGE_APPLICATION,
                                 ctx.groupId,
                                 d.epochId,
-                                com.vitorpamplona.mls.crypto.MlsCryptoProvider
-                                    .randomBytes(32),
+                                suiteOf(ctx.cipherSuite).let { it.randomBytes(it.hashLength) },
                             ),
                         )
                     }

@@ -1,0 +1,762 @@
+/*
+ * Copyright (c) 2025 Vitor Pamplona
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of
+ * this software and associated documentation files (the "Software"), to deal in
+ * the Software without restriction, including without limitation the rights to use,
+ * copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+ * Software, and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+ * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+ * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+ * AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+package com.vitorpamplona.mls.crypto
+
+import com.vitorpamplona.crypto.aes.AESGCM
+import com.vitorpamplona.crypto.chacha.ChaCha20Poly1305
+import com.vitorpamplona.crypto.curve25519.Ed25519
+import com.vitorpamplona.crypto.hpke.HpkeAead
+import com.vitorpamplona.crypto.hpke.HpkeKdf
+import com.vitorpamplona.crypto.hpke.HpkeKem
+import com.vitorpamplona.crypto.kdf.Hkdf
+import com.vitorpamplona.crypto.mac.MacInstance
+import com.vitorpamplona.crypto.mldsa.MlDsa44
+import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.crypto.sha2.sha256
+import com.vitorpamplona.crypto.sha2.sha384
+import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.crypto.hpke.Hpke as GenericHpke
+
+/** A signature key pair in a ciphersuite's own encoding (RFC 9420 §5.1). */
+public class SignatureKeyPair(
+    public val privateKey: ByteArray,
+    public val publicKey: ByteArray,
+) {
+    override fun toString(): String = "SignatureKeyPair(publicKey=<${publicKey.size} bytes>, privateKey=<secret>)"
+}
+
+/** An HPKE key pair (RFC 9180) in a ciphersuite's KEM encoding. */
+public class HpkeKeyPair(
+    public val privateKey: ByteArray,
+    public val publicKey: ByteArray,
+) {
+    override fun toString(): String = "HpkeKeyPair(publicKey=<${publicKey.size} bytes>, privateKey=<secret>)"
+}
+
+/**
+ * An MLS ciphersuite (RFC 9420 §5.1): the hash, KDF, AEAD, HPKE KEM and signature scheme a
+ * group runs on, and the MLS derivations over them (ExpandWithLabel, DeriveSecret, RefHash,
+ * SignWithLabel, EncryptWithLabel). A group's suite is its `GroupContext.cipher_suite`; the
+ * engine looks it up with [forId] and runs every derivation through it.
+ *
+ * Supported:
+ * - [MLS_128_DHKEMX25519_AES128GCM_SHA256_ED25519] (`0x0001`), the default. Its operations are
+ *   [MlsCryptoProvider] and [Hpke] unchanged, so a `0x0001` group's bytes are what they always were.
+ * - [MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44] (`0x0020`,
+ *   draft-ietf-mls-pq-ciphersuites): X-Wing (HPKE KEM `0x647a`), HKDF-SHA384 (`Nh` = 48),
+ *   ChaCha20-Poly1305, and ML-DSA-44 (signature scheme `0x0904`, pure, empty context). Its
+ *   signature private key is the 32-byte ML-DSA seed, and its HPKE private key the 32-byte X-Wing
+ *   seed, as OpenMLS keeps them.
+ */
+public abstract class MlsCipherSuite internal constructor(
+    /** The IANA ciphersuite id. */
+    public val id: Int,
+    /** The IANA name. */
+    public val name: String,
+) {
+    /** `KDF.Nh`, which for every suite here is also the hash's output size. */
+    public abstract val hashLength: Int
+
+    /** `AEAD.Nk`. */
+    public abstract val aeadKeyLength: Int
+
+    /** `AEAD.Nn`. */
+    public abstract val aeadNonceLength: Int
+
+    /** Size of an HPKE public key (`init_key`, `encryption_key`, `external_pub`). */
+    public abstract val kemPublicKeyLength: Int
+
+    /** Size of an HPKE private key as this engine stores it. */
+    public abstract val kemPrivateKeyLength: Int
+
+    /** Size of a signature public key. */
+    public abstract val signaturePublicKeyLength: Int
+
+    /** Whether the suite's KEM and signature resist a quantum adversary. */
+    public abstract val isPostQuantum: Boolean
+
+    // --- Hash and KDF ---
+
+    public abstract fun hash(data: ByteArray): ByteArray
+
+    public abstract fun hkdfExtract(
+        salt: ByteArray,
+        ikm: ByteArray,
+    ): ByteArray
+
+    public abstract fun hkdfExpand(
+        prk: ByteArray,
+        info: ByteArray,
+        length: Int,
+    ): ByteArray
+
+    /** The suite's MAC: HMAC over its hash (membership and confirmation tags, RFC 9420 §5.1). */
+    public abstract fun mac(
+        key: ByteArray,
+        data: ByteArray,
+    ): ByteArray
+
+    /** RFC 9420 §8 ExpandWithLabel, with `"MLS 1.0 "` prepended to [label]. */
+    public open fun expandWithLabel(
+        secret: ByteArray,
+        label: String,
+        context: ByteArray,
+        length: Int,
+    ): ByteArray = expandWithLabelRaw(secret, label.encodeToByteArray(), context, length)
+
+    /** [expandWithLabel] for a raw byte label. */
+    public open fun expandWithLabelRaw(
+        secret: ByteArray,
+        label: ByteArray,
+        context: ByteArray,
+        length: Int,
+    ): ByteArray {
+        val fullLabel = MLS_PREFIX + label
+        val hkdfLabel = TlsWriter(4 + fullLabel.size + context.size)
+        hkdfLabel.putUint16(length)
+        hkdfLabel.putOpaqueVarInt(fullLabel)
+        hkdfLabel.putOpaqueVarInt(context)
+        return hkdfExpand(secret, hkdfLabel.toByteArray(), length)
+    }
+
+    /** RFC 9420 §8 DeriveSecret: `ExpandWithLabel(Secret, Label, "", Nh)`. */
+    public open fun deriveSecret(
+        secret: ByteArray,
+        label: String,
+    ): ByteArray = expandWithLabel(secret, label, ByteArray(0), hashLength)
+
+    /** RFC 9420 §5.2 RefHash: `Hash(RefHashInput{label, value})`. */
+    public open fun refHash(
+        label: String,
+        value: ByteArray,
+    ): ByteArray {
+        val labelBytes = label.encodeToByteArray()
+        val writer = TlsWriter(2 + labelBytes.size + value.size)
+        writer.putOpaqueVarInt(labelBytes)
+        writer.putOpaqueVarInt(value)
+        return hash(writer.toByteArray())
+    }
+
+    // --- AEAD ---
+
+    public abstract fun aeadEncrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray
+
+    /** Throws when authentication fails. */
+    public abstract fun aeadDecrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray
+
+    public fun randomBytes(length: Int): ByteArray = RandomInstance.bytes(length)
+
+    // --- Signatures ---
+
+    public abstract fun generateSignatureKeyPair(): SignatureKeyPair
+
+    /** The public half of a signature private key in this suite's encoding. */
+    public abstract fun signaturePublicKey(privateKey: ByteArray): ByteArray
+
+    public fun signatureKeyPair(privateKey: ByteArray): SignatureKeyPair = SignatureKeyPair(privateKey, signaturePublicKey(privateKey))
+
+    public abstract fun sign(
+        privateKey: ByteArray,
+        message: ByteArray,
+    ): ByteArray
+
+    /** False for a bad signature or a malformed key or signature; never throws. */
+    public abstract fun verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean
+
+    /** RFC 9420 §5.1.2 SignWithLabel. */
+    public open fun signWithLabel(
+        signatureKey: ByteArray,
+        label: String,
+        content: ByteArray,
+    ): ByteArray = sign(signatureKey, signContent(label, content))
+
+    /** RFC 9420 §5.1.2 VerifyWithLabel. */
+    public open fun verifyWithLabel(
+        verificationKey: ByteArray,
+        label: String,
+        content: ByteArray,
+        signature: ByteArray,
+    ): Boolean = verify(verificationKey, signContent(label, content), signature)
+
+    // --- HPKE ---
+
+    public abstract fun generateHpkeKeyPair(): HpkeKeyPair
+
+    /** The KEM's DeriveKeyPair (RFC 9180 §7.1.3, or draft-ietf-hpke-pq for X-Wing). */
+    public abstract fun deriveHpkeKeyPair(ikm: ByteArray): HpkeKeyPair
+
+    public abstract fun hpkePublicKey(privateKey: ByteArray): ByteArray
+
+    /** Single-shot HPKE SealBase. */
+    public abstract fun hpkeSeal(
+        publicKey: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): HpkeCiphertext
+
+    /** Single-shot HPKE OpenBase; throws when authentication fails. */
+    public abstract fun hpkeOpen(
+        privateKey: ByteArray,
+        kemOutput: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray
+
+    /**
+     * SetupBaseS(publicKey, info), then `context.export(exporterContext, length)`: the external
+     * joiner's half of RFC 9420 §8.3. Returns (kem_output, exported secret).
+     */
+    public abstract fun hpkeExportSender(
+        publicKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): Pair<ByteArray, ByteArray>
+
+    /** SetupBaseR(kemOutput, privateKey, info), then export: the members' half of RFC 9420 §8.3. */
+    public abstract fun hpkeExportReceiver(
+        kemOutput: ByteArray,
+        privateKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): ByteArray
+
+    /** RFC 9420 §5.1.3 EncryptWithLabel. */
+    public open fun encryptWithLabel(
+        publicKey: ByteArray,
+        label: String,
+        context: ByteArray,
+        plaintext: ByteArray,
+    ): HpkeCiphertext = hpkeSeal(publicKey, encryptContext(label, context), ByteArray(0), plaintext)
+
+    /** RFC 9420 §5.1.3 DecryptWithLabel. */
+    public open fun decryptWithLabel(
+        privateKey: ByteArray,
+        label: String,
+        context: ByteArray,
+        kemOutput: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray = hpkeOpen(privateKey, kemOutput, encryptContext(label, context), ByteArray(0), ciphertext)
+
+    override fun toString(): String = "MlsCipherSuite(0x${id.toString(16).padStart(4, '0')} $name)"
+
+    public companion object {
+        internal val MLS_PREFIX = "MLS 1.0 ".encodeToByteArray()
+
+        /** `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`, the default. */
+        public val MLS_128_DHKEMX25519_AES128GCM_SHA256_ED25519: MlsCipherSuite get() = Suite0001
+
+        /** `MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44`, draft-ietf-mls-pq-ciphersuites. */
+        public val MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44: MlsCipherSuite get() = Suite0020
+
+        /** The suite a group or KeyPackage gets when none is named. */
+        public val DEFAULT: MlsCipherSuite get() = Suite0001
+
+        /** Every suite this engine can run a group on, in no order. */
+        public val SUPPORTED: List<MlsCipherSuite> get() = listOf(Suite0001, Suite0020)
+
+        /** Every supported suite id. */
+        public val SUPPORTED_IDS: List<Int> get() = SUPPORTED.map { it.id }
+
+        /** The suite with [id], or null when this engine does not implement it. */
+        public fun forIdOrNull(id: Int): MlsCipherSuite? =
+            when (id) {
+                Suite0001.id -> Suite0001
+                Suite0020.id -> Suite0020
+                Suite0003.id -> if (testOnlySuitesAccepted) Suite0003 else null
+                else -> null
+            }
+
+        /**
+         * Lets [forIdOrNull] hand out the test-only `0x0003` too, so this
+         * module's tests can run the RFC 9420 group vectors of that suite
+         * through the whole engine. Off everywhere else; tests turn it back
+         * off when done.
+         */
+        internal var testOnlySuitesAccepted: Boolean = false
+
+        /** The suite with [id]; throws [IllegalArgumentException] when this engine does not implement it. */
+        public fun forId(id: Int): MlsCipherSuite = forIdOrNull(id) ?: throw IllegalArgumentException("Unsupported ciphersuite: $id (0x${id.toString(16).padStart(4, '0')})")
+
+        /**
+         * `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519` (`0x0003`), built from the same
+         * parts as `0x0020` apart from its KEM, hash and signature. Not a suite groups run on:
+         * the RFC 9420 vectors check the engine's suite plumbing through it.
+         */
+        internal val TEST_ONLY_X25519_CHACHA20POLY1305_SHA256_ED25519: MlsCipherSuite get() = Suite0003
+
+        /**
+         * The hash, KDF and AEAD of `0x0007` (SHA-384, AES-256-GCM) with no KEM or signature: the
+         * RFC 9420 key-schedule, secret-tree and PSK vectors check `Nh` = 48 through it.
+         */
+        internal val TEST_ONLY_SHA384_AES256GCM_NO_KEM: MlsCipherSuite get() = Suite0007HashOnly
+
+        private fun signContent(
+            label: String,
+            content: ByteArray,
+        ): ByteArray {
+            val fullLabel = "MLS 1.0 $label".encodeToByteArray()
+            val writer = TlsWriter(2 + fullLabel.size + 4 + content.size)
+            writer.putOpaqueVarInt(fullLabel)
+            writer.putOpaqueVarInt(content)
+            return writer.toByteArray()
+        }
+
+        private fun encryptContext(
+            label: String,
+            context: ByteArray,
+        ): ByteArray {
+            val fullLabel = "MLS 1.0 $label".encodeToByteArray()
+            val info = TlsWriter()
+            info.putOpaqueVarInt(fullLabel)
+            info.putOpaqueVarInt(context)
+            return info.toByteArray()
+        }
+    }
+}
+
+/**
+ * `0x0001`: every operation is [MlsCryptoProvider]'s or [Hpke]'s, so a `0x0001` group derives
+ * exactly the bytes it did before the engine took a suite.
+ */
+private object Suite0001 : MlsCipherSuite(0x0001, "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519") {
+    override val hashLength: Int = MlsCryptoProvider.HASH_OUTPUT_LENGTH
+    override val aeadKeyLength: Int = MlsCryptoProvider.AEAD_KEY_LENGTH
+    override val aeadNonceLength: Int = MlsCryptoProvider.AEAD_NONCE_LENGTH
+    override val kemPublicKeyLength: Int = MlsCryptoProvider.KEM_PUBLIC_KEY_LENGTH
+    override val kemPrivateKeyLength: Int = MlsCryptoProvider.KEM_SECRET_KEY_LENGTH
+    override val signaturePublicKeyLength: Int = MlsCryptoProvider.SIGNATURE_PUBLIC_KEY_LENGTH
+    override val isPostQuantum: Boolean = false
+
+    override fun hash(data: ByteArray): ByteArray = MlsCryptoProvider.hash(data)
+
+    override fun hkdfExtract(
+        salt: ByteArray,
+        ikm: ByteArray,
+    ): ByteArray = MlsCryptoProvider.hkdfExtract(salt, ikm)
+
+    override fun hkdfExpand(
+        prk: ByteArray,
+        info: ByteArray,
+        length: Int,
+    ): ByteArray = MlsCryptoProvider.hkdfExpand(prk, info, length)
+
+    override fun mac(
+        key: ByteArray,
+        data: ByteArray,
+    ): ByteArray {
+        val mac = MacInstance("HmacSHA256", key)
+        mac.update(data)
+        return mac.doFinal()
+    }
+
+    override fun expandWithLabel(
+        secret: ByteArray,
+        label: String,
+        context: ByteArray,
+        length: Int,
+    ): ByteArray = MlsCryptoProvider.expandWithLabel(secret, label, context, length)
+
+    override fun expandWithLabelRaw(
+        secret: ByteArray,
+        label: ByteArray,
+        context: ByteArray,
+        length: Int,
+    ): ByteArray = MlsCryptoProvider.expandWithLabelRaw(secret, label, context, length)
+
+    override fun deriveSecret(
+        secret: ByteArray,
+        label: String,
+    ): ByteArray = MlsCryptoProvider.deriveSecret(secret, label)
+
+    override fun refHash(
+        label: String,
+        value: ByteArray,
+    ): ByteArray = MlsCryptoProvider.refHash(label, value)
+
+    override fun aeadEncrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray = MlsCryptoProvider.aeadEncrypt(key, nonce, aad, plaintext)
+
+    override fun aeadDecrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray = MlsCryptoProvider.aeadDecrypt(key, nonce, aad, ciphertext)
+
+    override fun generateSignatureKeyPair(): SignatureKeyPair = Ed25519.generateKeyPair().let { SignatureKeyPair(it.privateKey, it.publicKey) }
+
+    override fun signaturePublicKey(privateKey: ByteArray): ByteArray = Ed25519.publicFromPrivate(privateKey)
+
+    override fun sign(
+        privateKey: ByteArray,
+        message: ByteArray,
+    ): ByteArray = Ed25519.sign(message, privateKey)
+
+    override fun verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean = Ed25519.verify(message, signature, publicKey)
+
+    override fun signWithLabel(
+        signatureKey: ByteArray,
+        label: String,
+        content: ByteArray,
+    ): ByteArray = MlsCryptoProvider.signWithLabel(signatureKey, label, content)
+
+    override fun verifyWithLabel(
+        verificationKey: ByteArray,
+        label: String,
+        content: ByteArray,
+        signature: ByteArray,
+    ): Boolean = MlsCryptoProvider.verifyWithLabel(verificationKey, label, content, signature)
+
+    override fun generateHpkeKeyPair(): HpkeKeyPair =
+        com.vitorpamplona.crypto.curve25519.X25519
+            .generateKeyPair()
+            .let { HpkeKeyPair(it.privateKey, it.publicKey) }
+
+    override fun deriveHpkeKeyPair(ikm: ByteArray): HpkeKeyPair = Hpke.deriveKeyPair(ikm).let { HpkeKeyPair(it.privateKey, it.publicKey) }
+
+    override fun hpkePublicKey(privateKey: ByteArray): ByteArray =
+        com.vitorpamplona.crypto.curve25519.X25519
+            .publicFromPrivate(privateKey)
+
+    override fun hpkeSeal(
+        publicKey: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): HpkeCiphertext = Hpke.seal(publicKey, info, aad, plaintext)
+
+    override fun hpkeOpen(
+        privateKey: ByteArray,
+        kemOutput: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray = Hpke.open(privateKey, kemOutput, info, aad, ciphertext)
+
+    override fun hpkeExportSender(
+        publicKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): Pair<ByteArray, ByteArray> {
+        val (kemOutput, context) = Hpke.setupBaseSExport(publicKey, info)
+        return kemOutput to context.export(exporterContext, length)
+    }
+
+    override fun hpkeExportReceiver(
+        kemOutput: ByteArray,
+        privateKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): ByteArray = Hpke.setupBaseRExport(kemOutput, privateKey, info).export(exporterContext, length)
+
+    override fun encryptWithLabel(
+        publicKey: ByteArray,
+        label: String,
+        context: ByteArray,
+        plaintext: ByteArray,
+    ): HpkeCiphertext = MlsCryptoProvider.encryptWithLabel(publicKey, label, context, plaintext)
+
+    override fun decryptWithLabel(
+        privateKey: ByteArray,
+        label: String,
+        context: ByteArray,
+        kemOutput: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray = MlsCryptoProvider.decryptWithLabel(privateKey, label, context, kemOutput, ciphertext)
+}
+
+/** The hash and KDF of a composed suite. */
+internal enum class SuiteHash(
+    val hmac: String,
+    val length: Int,
+    val hpkeKdf: HpkeKdf,
+) {
+    SHA256("HmacSHA256", 32, HpkeKdf.HKDF_SHA256),
+    SHA384("HmacSHA384", 48, HpkeKdf.HKDF_SHA384),
+    ;
+
+    fun digest(data: ByteArray): ByteArray =
+        when (this) {
+            SHA256 -> sha256(data)
+            SHA384 -> sha384(data)
+        }
+}
+
+/** The AEAD of a composed suite. */
+internal enum class SuiteAead(
+    val keyLength: Int,
+    val hpkeAead: HpkeAead,
+) {
+    AES_128_GCM(16, HpkeAead.AES_128_GCM),
+    AES_256_GCM(32, HpkeAead.AES_256_GCM),
+    CHACHA20_POLY1305(32, HpkeAead.CHACHA20_POLY1305),
+}
+
+/** The signature scheme of a composed suite. */
+internal enum class SuiteSignature(
+    val publicKeyLength: Int,
+) {
+    ED25519(32),
+
+    /** Pure ML-DSA-44 (FIPS 204), empty context; the private key is the 32-byte seed. */
+    ML_DSA_44(MlDsa44.PUBLIC_KEY_SIZE),
+}
+
+/**
+ * A suite assembled from crypto-kmp's primitives: the hash, HKDF, AEAD and HPKE (crypto-kmp's
+ * generic RFC 9180 [GenericHpke]) a suite names, and its signature scheme. [kem] and
+ * [signature] are null only in a test-only suite that runs the hash-and-AEAD vectors.
+ */
+internal open class ComposedSuite(
+    id: Int,
+    name: String,
+    private val suiteHash: SuiteHash,
+    private val aead: SuiteAead,
+    private val kem: HpkeKem?,
+    private val signature: SuiteSignature?,
+) : MlsCipherSuite(id, name) {
+    private val hkdf = Hkdf(suiteHash.hmac)
+    private val hpke: GenericHpke? = kem?.let { GenericHpke(it, suiteHash.hpkeKdf, aead.hpkeAead) }
+
+    override val hashLength: Int = suiteHash.length
+    override val aeadKeyLength: Int = aead.keyLength
+    override val aeadNonceLength: Int = 12
+    override val kemPublicKeyLength: Int = kem?.publicKeySize ?: 0
+    override val kemPrivateKeyLength: Int = kem?.privateKeySize ?: 0
+    override val signaturePublicKeyLength: Int = signature?.publicKeyLength ?: 0
+    override val isPostQuantum: Boolean = kem == HpkeKem.XWING && signature == SuiteSignature.ML_DSA_44
+
+    private fun requireHpke(): GenericHpke = hpke ?: throw UnsupportedOperationException("$name has no KEM")
+
+    private fun requireSignature(): SuiteSignature = signature ?: throw UnsupportedOperationException("$name has no signature scheme")
+
+    override fun hash(data: ByteArray): ByteArray = suiteHash.digest(data)
+
+    override fun hkdfExtract(
+        salt: ByteArray,
+        ikm: ByteArray,
+    ): ByteArray = hkdf.extract(ikm, salt)
+
+    override fun mac(
+        key: ByteArray,
+        data: ByteArray,
+    ): ByteArray {
+        val mac = MacInstance(suiteHash.hmac, key)
+        mac.update(data)
+        return mac.doFinal()
+    }
+
+    override fun hkdfExpand(
+        prk: ByteArray,
+        info: ByteArray,
+        length: Int,
+    ): ByteArray {
+        require(length <= 255 * hashLength) { "HKDF-Expand output too long" }
+        return hkdf.expand(prk, info, length)
+    }
+
+    override fun aeadEncrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): ByteArray =
+        when (aead) {
+            SuiteAead.AES_128_GCM, SuiteAead.AES_256_GCM -> AESGCM(key, nonce).encrypt(plaintext, aad)
+            SuiteAead.CHACHA20_POLY1305 -> ChaCha20Poly1305.encrypt(plaintext, aad, nonce, key)
+        }
+
+    override fun aeadDecrypt(
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray =
+        when (aead) {
+            SuiteAead.AES_128_GCM, SuiteAead.AES_256_GCM -> AESGCM(key, nonce).decrypt(ciphertext, aad)
+            SuiteAead.CHACHA20_POLY1305 -> ChaCha20Poly1305.decrypt(ciphertext, aad, nonce, key)
+        }
+
+    override fun generateSignatureKeyPair(): SignatureKeyPair =
+        when (requireSignature()) {
+            SuiteSignature.ED25519 -> Ed25519.generateKeyPair().let { SignatureKeyPair(it.privateKey, it.publicKey) }
+            SuiteSignature.ML_DSA_44 -> MlDsa44.generateKeyPair().let { SignatureKeyPair(it.seed, it.publicKey) }
+        }
+
+    override fun signaturePublicKey(privateKey: ByteArray): ByteArray =
+        when (requireSignature()) {
+            SuiteSignature.ED25519 -> {
+                Ed25519.publicFromPrivate(privateKey)
+            }
+
+            SuiteSignature.ML_DSA_44 -> {
+                val kp = MlDsa44.keyPairFromSeed(privateKey)
+                kp.privateKey.fill(0)
+                kp.seed.fill(0)
+                kp.publicKey
+            }
+        }
+
+    override fun sign(
+        privateKey: ByteArray,
+        message: ByteArray,
+    ): ByteArray =
+        when (requireSignature()) {
+            SuiteSignature.ED25519 -> {
+                Ed25519.sign(message, privateKey)
+            }
+
+            SuiteSignature.ML_DSA_44 -> {
+                // Hedged FIPS 204 signing over the expanded key, which is wiped right after.
+                val kp = MlDsa44.keyPairFromSeed(privateKey)
+                try {
+                    MlDsa44.sign(kp.privateKey, message)
+                } finally {
+                    kp.privateKey.fill(0)
+                    kp.seed.fill(0)
+                }
+            }
+        }
+
+    override fun verify(
+        publicKey: ByteArray,
+        message: ByteArray,
+        signature: ByteArray,
+    ): Boolean =
+        when (requireSignature()) {
+            SuiteSignature.ED25519 -> {
+                try {
+                    Ed25519.verify(message, signature, publicKey)
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
+
+            SuiteSignature.ML_DSA_44 -> {
+                if (publicKey.size != MlDsa44.PUBLIC_KEY_SIZE || signature.size != MlDsa44.SIGNATURE_SIZE) {
+                    false
+                } else {
+                    try {
+                        MlDsa44.verify(publicKey, message, signature)
+                    } catch (_: IllegalArgumentException) {
+                        false
+                    }
+                }
+            }
+        }
+
+    override fun generateHpkeKeyPair(): HpkeKeyPair = requireHpke().generateKeyPair().let { (sk, pk) -> HpkeKeyPair(sk, pk) }
+
+    override fun deriveHpkeKeyPair(ikm: ByteArray): HpkeKeyPair = requireHpke().deriveKeyPair(ikm).let { (sk, pk) -> HpkeKeyPair(sk, pk) }
+
+    override fun hpkePublicKey(privateKey: ByteArray): ByteArray = requireHpke().publicKey(privateKey)
+
+    override fun hpkeSeal(
+        publicKey: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        plaintext: ByteArray,
+    ): HpkeCiphertext = requireHpke().seal(publicKey, info, aad, plaintext).let { HpkeCiphertext(it.enc, it.ciphertext) }
+
+    override fun hpkeOpen(
+        privateKey: ByteArray,
+        kemOutput: ByteArray,
+        info: ByteArray,
+        aad: ByteArray,
+        ciphertext: ByteArray,
+    ): ByteArray = requireHpke().open(kemOutput, privateKey, info, aad, ciphertext)
+
+    override fun hpkeExportSender(
+        publicKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): Pair<ByteArray, ByteArray> {
+        val (enc, context) = requireHpke().setupSender(publicKey, info)
+        return enc to context.export(exporterContext, length)
+    }
+
+    override fun hpkeExportReceiver(
+        kemOutput: ByteArray,
+        privateKey: ByteArray,
+        info: ByteArray,
+        exporterContext: ByteArray,
+        length: Int,
+    ): ByteArray = requireHpke().setupReceiver(kemOutput, privateKey, info).export(exporterContext, length)
+}
+
+/** `0x0020`, draft-ietf-mls-pq-ciphersuites. */
+private object Suite0020 : ComposedSuite(
+    0x0020,
+    "MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44",
+    SuiteHash.SHA384,
+    SuiteAead.CHACHA20_POLY1305,
+    HpkeKem.XWING,
+    SuiteSignature.ML_DSA_44,
+)
+
+/** `0x0003`, for the RFC 9420 vectors only. */
+private object Suite0003 : ComposedSuite(
+    0x0003,
+    "MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519",
+    SuiteHash.SHA256,
+    SuiteAead.CHACHA20_POLY1305,
+    HpkeKem.DHKEM_X25519_HKDF_SHA256,
+    SuiteSignature.ED25519,
+)
+
+/** The hash and AEAD of `0x0007`, for the RFC 9420 hash-only vectors. */
+private object Suite0007HashOnly : ComposedSuite(
+    0x0007,
+    "MLS_256_DHKEMP384_AES256GCM_SHA384_P384 (hash and AEAD only)",
+    SuiteHash.SHA384,
+    SuiteAead.AES_256_GCM,
+    null,
+    null,
+)

@@ -23,7 +23,7 @@ package com.vitorpamplona.mls.tree
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsSerializable
 import com.vitorpamplona.mls.codec.TlsWriter
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 
 /**
  * MLS Ratchet Tree (RFC 9420 Section 7).
@@ -219,22 +219,31 @@ public class RatchetTree(
         internal val leafCount: Int,
     )
 
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun treeHash(): ByteArray = treeHash(MlsCipherSuite.DEFAULT)
+
     /**
      * Compute the tree hash for this ratchet tree (RFC 9420 Section 7.9).
      * Used in GroupContext to bind the group state to the tree.
      */
-    public fun treeHash(): ByteArray {
+    public fun treeHash(suite: MlsCipherSuite = MlsCipherSuite.DEFAULT): ByteArray {
         val rootIdx = BinaryTree.root(_leafCount)
-        return treeHashNode(rootIdx)
+        return treeHashNode(rootIdx, suite)
     }
+
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun treeHashWithLeafCount(logicalLeafCount: Int): ByteArray = treeHashWithLeafCount(logicalLeafCount, MlsCipherSuite.DEFAULT)
 
     /**
      * Compute tree hash using a specific logical leaf count.
      * Used when the serialized tree has more nodes than the logical tree.
      */
-    public fun treeHashWithLeafCount(logicalLeafCount: Int): ByteArray {
+    public fun treeHashWithLeafCount(
+        logicalLeafCount: Int,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    ): ByteArray {
         val rootIdx = BinaryTree.root(logicalLeafCount)
-        return treeHashNode(rootIdx)
+        return treeHashNode(rootIdx, suite)
     }
 
     /**
@@ -245,7 +254,10 @@ public class RatchetTree(
      *
      * The uint8 type discriminant (1=leaf, 2=parent) is part of the hash input.
      */
-    internal fun treeHashNode(nodeIndex: Int): ByteArray {
+    internal fun treeHashNode(
+        nodeIndex: Int,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    ): ByteArray {
         if (BinaryTree.isLeaf(nodeIndex)) {
             val leafIndex = BinaryTree.nodeToLeaf(nodeIndex)
             val writer = TlsWriter()
@@ -258,11 +270,11 @@ public class RatchetTree(
             } else {
                 writer.putUint8(0) // blank
             }
-            return MlsCryptoProvider.hash(writer.toByteArray())
+            return suite.hash(writer.toByteArray())
         }
 
-        val leftHash = treeHashNode(BinaryTree.left(nodeIndex))
-        val rightHash = treeHashNode(BinaryTree.right(nodeIndex))
+        val leftHash = treeHashNode(BinaryTree.left(nodeIndex), suite)
+        val rightHash = treeHashNode(BinaryTree.right(nodeIndex), suite)
 
         val writer = TlsWriter()
         writer.putUint8(2) // TreeHashInput::Parent discriminant
@@ -276,7 +288,7 @@ public class RatchetTree(
         writer.putOpaqueVarInt(leftHash)
         writer.putOpaqueVarInt(rightHash)
 
-        return MlsCryptoProvider.hash(writer.toByteArray())
+        return suite.hash(writer.toByteArray())
     }
 
     /**
@@ -295,6 +307,7 @@ public class RatchetTree(
     internal fun originalTreeHash(
         nodeIndex: Int,
         excludedLeaves: Set<Int>,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): ByteArray {
         if (BinaryTree.isLeaf(nodeIndex)) {
             val leafIndex = BinaryTree.nodeToLeaf(nodeIndex)
@@ -308,11 +321,11 @@ public class RatchetTree(
             } else {
                 writer.putUint8(0)
             }
-            return MlsCryptoProvider.hash(writer.toByteArray())
+            return suite.hash(writer.toByteArray())
         }
 
-        val leftHash = originalTreeHash(BinaryTree.left(nodeIndex), excludedLeaves)
-        val rightHash = originalTreeHash(BinaryTree.right(nodeIndex), excludedLeaves)
+        val leftHash = originalTreeHash(BinaryTree.left(nodeIndex), excludedLeaves, suite)
+        val rightHash = originalTreeHash(BinaryTree.right(nodeIndex), excludedLeaves, suite)
 
         val writer = TlsWriter()
         writer.putUint8(2)
@@ -330,7 +343,7 @@ public class RatchetTree(
         writer.putOpaqueVarInt(leftHash)
         writer.putOpaqueVarInt(rightHash)
 
-        return MlsCryptoProvider.hash(writer.toByteArray())
+        return suite.hash(writer.toByteArray())
     }
 
     /**

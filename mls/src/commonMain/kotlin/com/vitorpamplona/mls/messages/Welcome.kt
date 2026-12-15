@@ -24,7 +24,7 @@ import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsSerializable
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.crypto.HpkeCiphertext
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.tree.Extension
 
 /**
@@ -159,7 +159,8 @@ public data class GroupInfo(
      */
     public fun verifySignature(signerSignatureKey: ByteArray): Boolean {
         val tbs = encodeTbs()
-        return MlsCryptoProvider.verifyWithLabel(
+        val suite = MlsCipherSuite.forIdOrNull(groupContext.cipherSuite) ?: return false
+        return suite.verifyWithLabel(
             signerSignatureKey,
             "GroupInfoTBS",
             tbs,

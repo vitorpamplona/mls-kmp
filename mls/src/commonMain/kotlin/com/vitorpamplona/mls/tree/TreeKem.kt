@@ -20,9 +20,7 @@
  */
 package com.vitorpamplona.mls.tree
 
-import com.vitorpamplona.crypto.curve25519.X25519
-import com.vitorpamplona.mls.crypto.Hpke
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.messages.UpdatePath
 
 /**
@@ -66,13 +64,25 @@ public object TreeKem {
         public val commitSecret: ByteArray,
     )
 
-    public fun nodeKeyPair(pathSecret: ByteArray): Pair<ByteArray, ByteArray> {
-        val nodeSecret = MlsCryptoProvider.deriveSecret(pathSecret, "node")
-        val kp = Hpke.deriveKeyPair(nodeSecret).also { nodeSecret.fill(0) }
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun nodeKeyPair(pathSecret: ByteArray): Pair<ByteArray, ByteArray> = nodeKeyPair(pathSecret, MlsCipherSuite.DEFAULT)
+
+    public fun nodeKeyPair(
+        pathSecret: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    ): Pair<ByteArray, ByteArray> {
+        val nodeSecret = suite.deriveSecret(pathSecret, "node")
+        val kp = suite.deriveHpkeKeyPair(nodeSecret).also { nodeSecret.fill(0) }
         return kp.privateKey to kp.publicKey
     }
 
-    public fun nextPathSecret(pathSecret: ByteArray): ByteArray = MlsCryptoProvider.deriveSecret(pathSecret, "path")
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun nextPathSecret(pathSecret: ByteArray): ByteArray = nextPathSecret(pathSecret, MlsCipherSuite.DEFAULT)
+
+    public fun nextPathSecret(
+        pathSecret: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    ): ByteArray = suite.deriveSecret(pathSecret, "path")
 
     /** The child of [parentNode] that does NOT contain [leafIndex]: the copath node at that level. */
     public fun copathChild(
@@ -89,6 +99,13 @@ public object TreeKem {
         return nodeIndex in (subtreeRoot - span)..(subtreeRoot + span)
     }
 
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun generate(
+        tree: RatchetTree,
+        senderLeafIndex: Int,
+        firstPathSecret: ByteArray = MlsCipherSuite.DEFAULT.randomBytes(MlsCipherSuite.DEFAULT.hashLength),
+    ): GeneratedPath = generate(tree, senderLeafIndex, MlsCipherSuite.DEFAULT, firstPathSecret)
+
     /**
      * Derive the path secrets and node keys for [senderLeafIndex]'s filtered
      * direct path from a random `path_secret[0]` (RFC 9420 §7.4).
@@ -99,18 +116,26 @@ public object TreeKem {
     public fun generate(
         tree: RatchetTree,
         senderLeafIndex: Int,
-        firstPathSecret: ByteArray = MlsCryptoProvider.randomBytes(MlsCryptoProvider.HASH_OUTPUT_LENGTH),
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        firstPathSecret: ByteArray = suite.randomBytes(suite.hashLength),
     ): GeneratedPath {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         val secrets = mutableListOf<ByteArray>()
         var secret = firstPathSecret
         for (i in filtered.indices) {
-            if (i > 0) secret = nextPathSecret(secret)
+            if (i > 0) secret = nextPathSecret(secret, suite)
             secrets.add(secret)
         }
-        val commitSecret = if (secrets.isEmpty()) firstPathSecret else nextPathSecret(secrets.last())
-        return GeneratedPath(filtered, secrets, secrets.map { nodeKeyPair(it) }, commitSecret)
+        val commitSecret = if (secrets.isEmpty()) firstPathSecret else nextPathSecret(secrets.last(), suite)
+        return GeneratedPath(filtered, secrets, secrets.map { nodeKeyPair(it, suite) }, commitSecret)
     }
+
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun mergePathKeys(
+        tree: RatchetTree,
+        senderLeafIndex: Int,
+        publicKeys: List<ByteArray>,
+    ): ByteArray = mergePathKeys(tree, senderLeafIndex, publicKeys, MlsCipherSuite.DEFAULT)
 
     /**
      * Merge a sender's new path public keys into the tree (RFC 9420 §7.5):
@@ -126,6 +151,7 @@ public object TreeKem {
         tree: RatchetTree,
         senderLeafIndex: Int,
         publicKeys: List<ByteArray>,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): ByteArray {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         require(publicKeys.size == filtered.size) {
@@ -141,7 +167,7 @@ public object TreeKem {
             val node = filtered[i]
             val parent = (tree.getNode(node) as TreeNode.Parent).parentNode
             tree.setParent(node, parent.copy(parentHash = aboveHash))
-            aboveHash = parentHashOf(tree, node, senderLeafIndex)
+            aboveHash = parentHashOf(tree, node, senderLeafIndex, suite)
         }
         return aboveHash
     }
@@ -155,10 +181,11 @@ public object TreeKem {
         tree: RatchetTree,
         parentNode: Int,
         senderLeafIndex: Int,
+        suite: MlsCipherSuite,
     ): ByteArray {
         val parent = (tree.getNode(parentNode) as TreeNode.Parent).parentNode
-        val siblingHash = tree.treeHashNode(copathChild(parentNode, senderLeafIndex))
-        return MlsCryptoProvider.hash(encodeParentHashInput(parent.encryptionKey, parent.parentHash, siblingHash))
+        val siblingHash = tree.treeHashNode(copathChild(parentNode, senderLeafIndex), suite)
+        return suite.hash(encodeParentHashInput(parent.encryptionKey, parent.parentHash, siblingHash))
     }
 
     public fun encodeParentHashInput(
@@ -190,6 +217,15 @@ public object TreeKem {
         }
     }
 
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun encryptPathSecrets(
+        tree: RatchetTree,
+        senderLeafIndex: Int,
+        generated: GeneratedPath,
+        excludedLeaves: Set<Int>,
+        groupContext: ByteArray,
+    ): List<UpdatePathNode> = encryptPathSecrets(tree, senderLeafIndex, generated, excludedLeaves, groupContext, MlsCipherSuite.DEFAULT)
+
     /** HPKE-encrypt each path secret to its copath resolution under [groupContext] (§7.6). */
     public fun encryptPathSecrets(
         tree: RatchetTree,
@@ -197,6 +233,7 @@ public object TreeKem {
         generated: GeneratedPath,
         excludedLeaves: Set<Int>,
         groupContext: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): List<UpdatePathNode> {
         val resolutions = copathResolutions(tree, senderLeafIndex, excludedLeaves)
         return generated.filteredPath.indices.map { i ->
@@ -204,7 +241,7 @@ public object TreeKem {
                 encryptionKey = generated.nodeKeys[i].second,
                 encryptedPathSecret =
                     resolutions[i].map { resNode ->
-                        MlsCryptoProvider.encryptWithLabel(nodePublicKey(tree, resNode), "UpdatePathNode", groupContext, generated.pathSecrets[i])
+                        suite.encryptWithLabel(nodePublicKey(tree, resNode), "UpdatePathNode", groupContext, generated.pathSecrets[i])
                     },
             )
         }
@@ -218,6 +255,17 @@ public object TreeKem {
             is TreeNode.Leaf -> node.leafNode.encryptionKey
             is TreeNode.Parent -> node.parentNode.encryptionKey
         }
+
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun decryptPathSecrets(
+        tree: RatchetTree,
+        senderLeafIndex: Int,
+        myLeafIndex: Int,
+        updatePath: UpdatePath,
+        excludedLeaves: Set<Int>,
+        groupContext: ByteArray,
+        privateKeyFor: (Int) -> ByteArray?,
+    ): DecryptedPath = decryptPathSecrets(tree, senderLeafIndex, myLeafIndex, updatePath, excludedLeaves, groupContext, MlsCipherSuite.DEFAULT, privateKeyFor)
 
     /**
      * Decrypt the path secret addressed to [myLeafIndex] in [updatePath] and
@@ -236,6 +284,7 @@ public object TreeKem {
         updatePath: UpdatePath,
         excludedLeaves: Set<Int>,
         groupContext: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
         privateKeyFor: (Int) -> ByteArray?,
     ): DecryptedPath {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
@@ -260,7 +309,7 @@ public object TreeKem {
         }
         val ct = updatePath.nodes[ancestor].encryptedPathSecret[slot]
         var secret =
-            MlsCryptoProvider.decryptWithLabel(
+            suite.decryptWithLabel(
                 privateKeyFor(resolutions[ancestor][slot])!!,
                 "UpdatePathNode",
                 groupContext,
@@ -271,19 +320,27 @@ public object TreeKem {
         val keys = mutableMapOf<Int, ByteArray>()
         try {
             for (i in ancestor until filtered.size) {
-                if (i > ancestor) secret = nextPathSecret(secret).also { secret.fill(0) }
-                val (priv, pub) = nodeKeyPair(secret)
+                if (i > ancestor) secret = nextPathSecret(secret, suite).also { secret.fill(0) }
+                val (priv, pub) = nodeKeyPair(secret, suite)
                 require(pub.contentEquals(updatePath.nodes[i].encryptionKey)) {
                     "UpdatePath public key at node ${filtered[i]} does not match the key derived from its path secret"
                 }
                 keys[filtered[i]] = priv
             }
-            return DecryptedPath(keys, nextPathSecret(secret))
+            return DecryptedPath(keys, nextPathSecret(secret, suite))
         } finally {
             // Path secrets are spent once their keys exist (RFC 9420 §16.6).
             secret.fill(0)
         }
     }
+
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun keysFromWelcomePathSecret(
+        tree: RatchetTree,
+        senderLeafIndex: Int,
+        myLeafIndex: Int,
+        pathSecret: ByteArray,
+    ): Map<Int, ByteArray> = keysFromWelcomePathSecret(tree, senderLeafIndex, myLeafIndex, pathSecret, MlsCipherSuite.DEFAULT)
 
     /**
      * Derive our keys from a path secret handed over in a Welcome: [pathSecret]
@@ -296,6 +353,7 @@ public object TreeKem {
         senderLeafIndex: Int,
         myLeafIndex: Int,
         pathSecret: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): Map<Int, ByteArray> {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         val myNode = BinaryTree.leafToNode(myLeafIndex)
@@ -304,8 +362,8 @@ public object TreeKem {
         var secret = pathSecret
         val keys = mutableMapOf<Int, ByteArray>()
         for (i in ancestor until filtered.size) {
-            if (i > ancestor) secret = nextPathSecret(secret).also { if (secret !== pathSecret) secret.fill(0) }
-            val (priv, pub) = nodeKeyPair(secret)
+            if (i > ancestor) secret = nextPathSecret(secret, suite).also { if (secret !== pathSecret) secret.fill(0) }
+            val (priv, pub) = nodeKeyPair(secret, suite)
             val treeKey = (tree.getNode(filtered[i]) as? TreeNode.Parent)?.parentNode?.encryptionKey
             require(treeKey != null && treeKey.contentEquals(pub)) {
                 "Welcome path_secret derives a key that is not the tree's at node ${filtered[i]}"
@@ -316,13 +374,22 @@ public object TreeKem {
         return keys
     }
 
+    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    public fun holdsKeyFor(
+        tree: RatchetTree,
+        nodeIndex: Int,
+        privateKey: ByteArray,
+    ): Boolean = holdsKeyFor(tree, nodeIndex, privateKey, MlsCipherSuite.DEFAULT)
+
     /** Whether [privateKey] is the private half of the key currently at [nodeIndex]. */
     public fun holdsKeyFor(
         tree: RatchetTree,
         nodeIndex: Int,
         privateKey: ByteArray,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): Boolean {
         val pub = (tree.getNode(nodeIndex) as? TreeNode.Parent)?.parentNode?.encryptionKey ?: return false
-        return X25519.publicFromPrivate(privateKey).contentEquals(pub)
+        if (privateKey.size != suite.kemPrivateKeyLength) return false
+        return suite.hpkePublicKey(privateKey).contentEquals(pub)
     }
 }
