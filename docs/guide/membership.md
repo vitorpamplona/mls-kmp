@@ -39,7 +39,9 @@ publish(leaveRequest) // another member commits it
 
 This is the SelfRemove proposal from `draft-ietf-mls-extensions`. Like every
 proposal type beyond RFC 9420's own, the group can only use it once all
-members support it.
+members support it. The draft requires it to travel as a PublicMessage, so
+it does, whatever the group's [wire format](proposals-and-commits.md#wire-formats)
+policy.
 
 ## Capabilities
 

@@ -8,7 +8,10 @@
 - `KeyPackageBundleCodec.decode` refuses trailing bytes.
 - `commit`, `stageCommit` and `proposalMessage` take their default wire
   format from the policy. The default policy still sends PublicMessages.
-- `buildSelfRemoveProposalMessage` also follows the policy's wire format.
+- `buildSelfRemoveProposalMessage` always sends a PublicMessage, whatever the
+  policy's wire format (draft-ietf-mls-extensions §6.3.1), and a SelfRemove
+  that arrives as a PrivateMessage is refused. `proposalMessage` refuses to
+  send a SelfRemove as a PrivateMessage.
 - An `external_pub` sent as the bare key (ts-mls does this) is accepted.
 - The instance method `createKeyPackage(identity, signingKey, ...)` still
   works; its `signingKey` was always ignored.
