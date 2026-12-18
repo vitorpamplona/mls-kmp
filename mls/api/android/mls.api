@@ -562,7 +562,11 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public static synthetic fun commit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BLcom/vitorpamplona/mls/framing/WireFormat;ZIILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public final fun computePskSecret (Ljava/util/List;)[B
 	public final fun createKeyPackage ([B[BLcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public final fun createKeyPackage ([B[BLcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public final fun createKeyPackage ([B[BLjava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup;[B[BLcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup;[B[BLcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup;[B[BLjava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun currentMemberIdentities ()Ljava/util/Set;
 	public final fun decrypt ([B)Lcom/vitorpamplona/mls/group/DecryptedMessage;
 	public final fun decryptFormerEpoch ([B)Lcom/vitorpamplona/mls/group/DecryptedMessage;
@@ -614,8 +618,10 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun proposeGroupContextExtensions (Ljava/util/List;)Lcom/vitorpamplona/mls/messages/Proposal$GroupContextExtensions;
 	public final fun proposePsk ([B[B)Lcom/vitorpamplona/mls/messages/Proposal$Psk;
 	public static synthetic fun proposePsk$default (Lcom/vitorpamplona/mls/group/MlsGroup;[B[BILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/Proposal$Psk;
-	public final fun proposeReInit ([BIILjava/util/List;)Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
+	public final synthetic fun proposeReInit ([BIILjava/util/List;)Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
+	public final fun proposeReInit ([BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;Ljava/util/List;)Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
 	public static synthetic fun proposeReInit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BIILjava/util/List;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
+	public static synthetic fun proposeReInit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BILcom/vitorpamplona/mls/crypto/MlsCipherSuite;Ljava/util/List;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
 	public final fun proposeRemove (I)Lcom/vitorpamplona/mls/messages/Proposal$Remove;
 	public final fun proposeResumptionPsk (J[BI[B)Lcom/vitorpamplona/mls/messages/Proposal$Psk;
 	public static synthetic fun proposeResumptionPsk$default (Lcom/vitorpamplona/mls/group/MlsGroup;J[BI[BILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/Proposal$Psk;
@@ -652,8 +658,10 @@ public final class com/vitorpamplona/mls/group/MlsGroup$Companion {
 	public static synthetic fun create$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[B[BLjava/util/List;Ljava/util/List;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/tree/Extension;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup;
 	public final fun createKeyPackage ([BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun createKeyPackage ([BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public final fun createKeyPackage ([BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/crypto/MlsCipherSuite;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
+	public static synthetic fun createKeyPackage$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;ILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun externalJoin ([B[B[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;[BLjava/lang/Integer;Ljava/util/List;[B)Lcom/vitorpamplona/mls/messages/ExternalJoinResult;
 	public static synthetic fun externalJoin$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[B[B[BLcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;[BLjava/lang/Integer;Ljava/util/List;[BILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/ExternalJoinResult;
 	public final fun findRequiredCapabilities (Ljava/util/List;)Lcom/vitorpamplona/mls/group/MlsGroup$Companion$RequiredCapabilities;

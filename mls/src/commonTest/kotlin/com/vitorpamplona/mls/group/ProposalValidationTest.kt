@@ -20,7 +20,7 @@
  */
 package com.vitorpamplona.mls.group
 
-import com.vitorpamplona.crypto.curve25519.Ed25519KeyPair
+import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -160,7 +160,7 @@ class ProposalValidationTest {
         val p = pair()
         // A valid KeyPackage, but for a client already in the group: it shares Bob's signature key.
         val bobsKey =
-            Ed25519KeyPair(
+            SignatureKeyPair(
                 p.bob.saveState().signingPrivateKey,
                 p.alice
                     .members()

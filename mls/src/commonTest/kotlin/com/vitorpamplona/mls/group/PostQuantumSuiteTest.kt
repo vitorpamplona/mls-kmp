@@ -269,7 +269,7 @@ class PostQuantumSuiteTest {
         val alice = MlsGroup.create("alice".encodeToByteArray())
         val b0 = MlsGroup.createKeyPackage("bob".encodeToByteArray())
         val bob = MlsGroup.processWelcome(alice.addMember(b0.keyPackage.toTlsBytes()).welcomeBytes!!, b0)
-        alice.proposeReInit(newCipherSuite = pq.id)
+        alice.proposeReInit(newCipherSuite = pq)
         alice.commit().also { bob.processFramedCommit(it.framedCommitBytes) }
 
         val b1 = keyPackage("bob")

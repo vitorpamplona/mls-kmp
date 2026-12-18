@@ -697,30 +697,59 @@ public class MlsGroup private constructor(
     // --- Key Package Generation ---
 
     /**
-     * Create a new KeyPackage under this group's policy. [signingKey] is
-     * ignored, kept for source compatibility; prefer the companion
+     * Create a new KeyPackage in this group's ciphersuite, under its policy,
+     * with a fresh leaf signature key. [signingKey] is ignored, kept for
+     * source compatibility; prefer the companion
      * [MlsGroup.Companion.createKeyPackage], which needs no group.
      */
     public fun createKeyPackage(
         identity: ByteArray,
         signingKey: ByteArray,
-        /**
-         * The leaf signature keypair to use, when the caller had to generate it
-         * up front.
-         *
-         * A current-profile leaf must carry an account identity proof over its
-         * OWN signature key, and that proof is produced by an account signer
-         * that may be remote. So the caller generates the keypair, signs the
-         * proof against its public half, and hands both back here — the proof
-         * cannot be computed after the fact by code that only sees the leaf.
-         */
-        leafSignatureKeyPair: Ed25519KeyPair? = null,
         leafExtensions: List<Extension> = emptyList(),
         capabilities: Capabilities = policy.defaultLeafCapabilities,
         keyPackageExtensions: List<Extension> = emptyList(),
         /** The leaf's lifetime. Null uses the Marmot window (84 days, backdated an hour for clock skew). */
         lifetime: Lifetime? = null,
-    ): KeyPackageBundle = Companion.createKeyPackage(identity, policy, leafSignatureKeyPair, leafExtensions, capabilities, keyPackageExtensions, lifetime)
+    ): KeyPackageBundle = Companion.createKeyPackage(identity, cipherSuite, policy, null, leafExtensions, capabilities, keyPackageExtensions, lifetime)
+
+    /**
+     * Create a new KeyPackage in this group's ciphersuite, under its policy,
+     * whose leaf signs with [leafSignatureKeyPair], a key pair of this
+     * group's suite. [signingKey] is ignored.
+     *
+     * A current-profile leaf must carry an account identity proof over its
+     * OWN signature key, and that proof is produced by an account signer
+     * that may be remote. So the caller generates the keypair, signs the
+     * proof against its public half, and hands both back here — the proof
+     * cannot be computed after the fact by code that only sees the leaf.
+     */
+    public fun createKeyPackage(
+        identity: ByteArray,
+        signingKey: ByteArray,
+        leafSignatureKeyPair: SignatureKeyPair,
+        leafExtensions: List<Extension> = emptyList(),
+        capabilities: Capabilities = policy.defaultLeafCapabilities,
+        keyPackageExtensions: List<Extension> = emptyList(),
+        lifetime: Lifetime? = null,
+    ): KeyPackageBundle = Companion.createKeyPackage(identity, cipherSuite, policy, leafSignatureKeyPair, leafExtensions, capabilities, keyPackageExtensions, lifetime)
+
+    /**
+     * [createKeyPackage] with an Ed25519 leaf key, which only a `0x0001`
+     * group can use; the KeyPackage is in this group's suite.
+     */
+    @Deprecated(
+        "Pass a SignatureKeyPair, which every suite has.",
+        ReplaceWith("createKeyPackage(identity, signingKey, SignatureKeyPair(leafSignatureKeyPair.privateKey, leafSignatureKeyPair.publicKey), leafExtensions, capabilities, keyPackageExtensions, lifetime)", "com.vitorpamplona.mls.crypto.SignatureKeyPair"),
+    )
+    public fun createKeyPackage(
+        identity: ByteArray,
+        signingKey: ByteArray,
+        leafSignatureKeyPair: Ed25519KeyPair? = null,
+        leafExtensions: List<Extension> = emptyList(),
+        capabilities: Capabilities = policy.defaultLeafCapabilities,
+        keyPackageExtensions: List<Extension> = emptyList(),
+        lifetime: Lifetime? = null,
+    ): KeyPackageBundle = Companion.createKeyPackage(identity, cipherSuite, policy, leafSignatureKeyPair?.let { SignatureKeyPair(it.privateKey, it.publicKey) }, leafExtensions, capabilities, keyPackageExtensions, lifetime)
 
     // --- Proposal Creation ---
 
@@ -942,16 +971,44 @@ public class MlsGroup private constructor(
      * Create a ReInit proposal to reinitialize the group with new parameters.
      * After the commit containing this proposal is processed, the group enters
      * a reinitialization state and a new group must be created.
+     *
+     * [newCipherSuite] defaults to this group's own suite: a move to another
+     * suite, a post-quantum group's to a classical one above all, is always
+     * asked for by name.
      */
     public fun proposeReInit(
         newGroupId: ByteArray = suite.randomBytes(32),
         newVersion: Int = 1,
-        newCipherSuite: Int = 1,
+        newCipherSuite: MlsCipherSuite = cipherSuite,
         newExtensions: List<Extension> = emptyList(),
     ): Proposal.ReInit {
-        val proposal = Proposal.ReInit(newGroupId, newVersion, newCipherSuite, newExtensions)
+        val proposal = Proposal.ReInit(newGroupId, newVersion, newCipherSuite.id, newExtensions)
+        requireSupportedReInit(proposal)
         pendingProposals.add(PendingProposal(proposal, myLeafIndex))
         return proposal
+    }
+
+    /** Binary compatibility with 1.6.0, whose suite was an `Int` that defaulted to `0x0001`; it now defaults to this group's suite. */
+    @Deprecated("Pass the MlsCipherSuite.", level = DeprecationLevel.HIDDEN)
+    public fun proposeReInit(
+        newGroupId: ByteArray = suite.randomBytes(32),
+        newVersion: Int = 1,
+        newCipherSuite: Int = cipherSuite.id,
+        newExtensions: List<Extension> = emptyList(),
+    ): Proposal.ReInit = proposeReInit(newGroupId, newVersion, MlsCipherSuite.forId(newCipherSuite), newExtensions)
+
+    /**
+     * A ReInit to a version or suite this engine cannot run would leave the
+     * group closed with no successor anyone here can create or join
+     * ([reinit] could only fail), so it is refused when proposed, received or
+     * committed rather than once the group is already closed.
+     */
+    private fun requireSupportedReInit(proposal: Proposal.ReInit) {
+        require(proposal.version >= groupContext.version) { "ReInit to an older protocol version" }
+        require(proposal.version == GroupValidation.MLS_VERSION) { "ReInit to protocol version ${proposal.version}, which this engine does not implement" }
+        require(MlsCipherSuite.forIdOrNull(proposal.cipherSuite) != null) {
+            "ReInit to ciphersuite 0x${proposal.cipherSuite.toString(16).padStart(4, '0')}, which this engine does not implement"
+        }
     }
 
     // --- Successor groups (RFC 9420 §11) ---
@@ -1691,7 +1748,7 @@ public class MlsGroup private constructor(
 
                 is Proposal.ReInit -> {
                     require(proposals.size == 1) { "A ReInit proposal must be committed alone" }
-                    require(q.version >= groupContext.version) { "ReInit to an older protocol version" }
+                    requireSupportedReInit(q)
                 }
 
                 is Proposal.GroupContextExtensions -> {
@@ -2593,7 +2650,7 @@ public class MlsGroup private constructor(
             }
 
             is Proposal.ReInit -> {
-                require(proposal.version >= groupContext.version) { "ReInit to an older protocol version" }
+                requireSupportedReInit(proposal)
             }
 
             else -> {}
@@ -3609,19 +3666,38 @@ public class MlsGroup private constructor(
         }
 
         /**
-         * Create a KeyPackage (RFC 9420 §10): the signed, single-use invitation
-         * others add us to a group with. Publish
-         * [KeyPackageBundle.keyPackage] (`toTlsBytes()`), keep the bundle —
-         * its private keys open the Welcome — and use each one once.
+         * Create a `0x0001` KeyPackage (RFC 9420 §10) with a fresh leaf
+         * signature key: the signed, single-use invitation others add us to a
+         * group with. Publish [KeyPackageBundle.keyPackage] (`toTlsBytes()`),
+         * keep the bundle — its private keys open the Welcome — and use each
+         * one once. The overload taking an [MlsCipherSuite] makes one for any
+         * suite, and takes a leaf key the caller generated (to sign something
+         * over it first).
          *
          * @param identity the BasicCredential identity of the new leaf
          * @param policy the profile the leaf is built for: its default
          *   capabilities, and whether to add GREASE values
-         * @param leafSignatureKeyPair the leaf's signature keypair, when the
-         *   caller generated it (to sign something over it first); fresh if null
          * @param lifetime the leaf's lifetime; null uses 84 days, backdated an
          *   hour for clock skew
          */
+        public fun createKeyPackage(
+            identity: ByteArray,
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            leafExtensions: List<Extension> = emptyList(),
+            capabilities: Capabilities = policy.defaultLeafCapabilities,
+            keyPackageExtensions: List<Extension> = emptyList(),
+            lifetime: Lifetime? = null,
+        ): KeyPackageBundle = createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, null, leafExtensions, capabilities, keyPackageExtensions, lifetime)
+
+        /** [createKeyPackage] for `0x0001` with an Ed25519 leaf key. */
+        @Deprecated(
+            "Pass the suite and a SignatureKeyPair, which every suite has.",
+            ReplaceWith(
+                "createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, SignatureKeyPair(leafSignatureKeyPair.privateKey, leafSignatureKeyPair.publicKey), leafExtensions, capabilities, keyPackageExtensions, lifetime)",
+                "com.vitorpamplona.mls.crypto.MlsCipherSuite",
+                "com.vitorpamplona.mls.crypto.SignatureKeyPair",
+            ),
+        )
         public fun createKeyPackage(
             identity: ByteArray,
             policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
@@ -3630,17 +3706,7 @@ public class MlsGroup private constructor(
             capabilities: Capabilities = policy.defaultLeafCapabilities,
             keyPackageExtensions: List<Extension> = emptyList(),
             lifetime: Lifetime? = null,
-        ): KeyPackageBundle =
-            createKeyPackage(
-                identity = identity,
-                cipherSuite = MlsCipherSuite.DEFAULT,
-                policy = policy,
-                leafSignatureKeyPair = leafSignatureKeyPair?.let { SignatureKeyPair(it.privateKey, it.publicKey) },
-                leafExtensions = leafExtensions,
-                capabilities = capabilities,
-                keyPackageExtensions = keyPackageExtensions,
-                lifetime = lifetime,
-            )
+        ): KeyPackageBundle = createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, leafSignatureKeyPair?.let { SignatureKeyPair(it.privateKey, it.publicKey) }, leafExtensions, capabilities, keyPackageExtensions, lifetime)
 
         /**
          * Create a KeyPackage for [cipherSuite] (RFC 9420 §10), as the
@@ -3772,7 +3838,8 @@ public class MlsGroup private constructor(
          *
          * @param groupInfoBytes the GroupInfo, bare or as an MLSMessage
          * @param identity the joiner's BasicCredential identity
-         * @param signingKey optional Ed25519 signing key (generated if null)
+         * @param signingKey the joiner's signature private key in the group's
+         *   suite's form ([MlsCipherSuite.signatureKeyPair]); generated if null
          * @param capabilities the joiner leaf's capabilities. A current-profile
          *   join MUST pass [currentProfileLeafCapabilities]; the default only
          *   satisfies a legacy group's `required_capabilities`.

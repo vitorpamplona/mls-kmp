@@ -23,7 +23,9 @@ package com.vitorpamplona.mls.group
 import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.crypto.curve25519.Ed25519KeyPair
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -310,6 +312,7 @@ class MaliciousMemberTest {
             },
             Case("two group context extensions", "Multiple GroupContextExtensions") { w -> forge(w.alice, inline(Proposal.GroupContextExtensions(emptyList()), Proposal.GroupContextExtensions(emptyList()))) },
             Case("reinit with other proposals", "ReInit proposal must be committed alone") { w -> forge(w.alice, inline(Proposal.ReInit(ByteArray(32), 1, 1, emptyList()), Proposal.Remove(w.carol.leafIndex))) },
+            Case("a reinit to a ciphersuite this engine lacks", "does not implement") { w -> forge(w.alice, inline(Proposal.ReInit(ByteArray(32), 1, 0x0002, emptyList()))) },
             Case("external init in a member commit", "Only an external commit") { w -> forge(w.alice, inline(Proposal.ExternalInit(ByteArray(32)))) },
             Case("a proposal type some member does not support", "does not support proposal type") { w -> forge(w.alice, inline(Proposal.Custom(0xF0F0, ByteArray(1)))) },
             Case("an add with a forged key package", "Invalid KeyPackage signature") { w ->
@@ -349,14 +352,14 @@ class MaliciousMemberTest {
             Case("an add whose init key is its encryption key", "init_key equals") { w -> add(w, keyPackage(edit = { it.copy(initKey = it.leafNode.encryptionKey) })) },
             Case("an add of a member already in the group", "Duplicate signature key") { w ->
                 val bobsKey =
-                    Ed25519KeyPair(
+                    SignatureKeyPair(
                         w.bob.saveState().signingPrivateKey,
                         w.alice
                             .members()
                             .first { it.first == w.bob.leafIndex }
                             .second.signatureKey,
                     )
-                forge(w.alice, inline(Proposal.Add(MlsGroup.createKeyPackage("bob".encodeToByteArray(), leafSignatureKeyPair = bobsKey).keyPackage)))
+                forge(w.alice, inline(Proposal.Add(MlsGroup.createKeyPackage("bob".encodeToByteArray(), MlsCipherSuite.DEFAULT, leafSignatureKeyPair = bobsKey).keyPackage)))
             },
             Case("two adds of one client", "Duplicate") { w ->
                 val kp = bundle("dave").keyPackage
@@ -414,6 +417,7 @@ class MaliciousMemberTest {
             Case("a proposal to remove a blank leaf", "Cannot remove blank leaf") { w -> forgeProposal(w, Proposal.Remove(7)) },
             Case("a psk proposal with a short nonce", "psk_nonce") { w -> forgeProposal(w, Proposal.Psk(PreSharedKeyId.External("x".encodeToByteArray(), ByteArray(3)))) },
             Case("a reinit proposal to an older version", "older protocol version") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 0, 1, emptyList())) },
+            Case("a reinit proposal to a ciphersuite this engine lacks", "does not implement") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 1, 0x0002, emptyList())) },
             Case("an update proposal that keeps its leaf's encryption key", "Update proposal reuses") { w ->
                 val unsigned = leafOf(w, w.alice).copy(leafNodeSource = LeafNodeSource.UPDATE, lifetime = null, parentHash = null)
                 val leaf = unsigned.copy(signature = MlsCryptoProvider.signWithLabel(w.alice.saveState().signingPrivateKey, "LeafNodeTBS", unsigned.encodeTbs(w.alice.groupId, w.alice.leafIndex)))

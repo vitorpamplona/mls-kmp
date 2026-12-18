@@ -17,6 +17,14 @@ val successor = alice.reinit(keyPackages = listOf(bobNext.keyPackage.toTlsBytes(
 val bobInNewGroup = MlsGroup.joinSuccessor(successor.commit.welcomeBytes!!, bobNext, predecessor = bob)
 ```
 
+A ReInit keeps the group's ciphersuite unless `newCipherSuite` names
+another (`MlsCipherSuite.MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44`,
+say), and `bob.createKeyPackage(...)` makes a KeyPackage in the suite of the
+group it is called on; for a ReInit into another suite, use the companion
+`MlsGroup.createKeyPackage(identity, newSuite)`. A ReInit to a version or
+suite this engine does not implement is refused when proposed, received or
+committed, since no one here could create or join its successor.
+
 Once the ReInit is committed, the old group refuses to send. Any member can
 then create the successor with everyone else's fresh KeyPackages. Members
 join with `joinSuccessor`, which checks that the new group is what the

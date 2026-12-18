@@ -413,7 +413,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
             proposal(request.stateId) {
                 it.proposeReInit(
                     newGroupId = request.groupId.toByteArray(),
-                    newCipherSuite = request.cipherSuite,
+                    newCipherSuite = MlsCipherSuite.forId(request.cipherSuite),
                     newExtensions = request.extensionsList.map { e -> Extension(e.extensionType, e.extensionData.toByteArray()) },
                 )
             }
@@ -430,7 +430,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
             "externalPSK" -> group.proposePsk(d.pskId.toByteArray())
             "resumptionPSK" -> group.proposeResumptionPsk(d.epochId)
             "groupContextExtensions" -> group.proposeGroupContextExtensions(d.extensionsList.map { Extension(it.extensionType, it.extensionData.toByteArray()) })
-            "reinit" -> group.proposeReInit(d.groupId.toByteArray(), newCipherSuite = d.cipherSuite, newExtensions = d.extensionsList.map { Extension(it.extensionType, it.extensionData.toByteArray()) })
+            "reinit" -> group.proposeReInit(d.groupId.toByteArray(), newCipherSuite = MlsCipherSuite.forId(d.cipherSuite), newExtensions = d.extensionsList.map { Extension(it.extensionType, it.extensionData.toByteArray()) })
             else -> throw UnsupportedOperationException("Proposal type $type")
         }
     }

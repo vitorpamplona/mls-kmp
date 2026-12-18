@@ -1,5 +1,20 @@
 # Upgrading
 
+## To 1.7.0
+
+- `proposeReInit` takes an `MlsCipherSuite` and defaults to the group's own
+  suite; it used to default to `0x0001`, which on a `0x0020` group proposed a
+  move to a classical suite. A ReInit to a version or suite this engine does
+  not implement is refused when proposed, received or committed.
+- The instance `createKeyPackage(identity, signingKey, ...)` makes a
+  KeyPackage in the group's suite (it made a `0x0001` one whatever the
+  group's suite), and takes the leaf key as a `SignatureKeyPair`. The
+  overloads taking an `Ed25519KeyPair` (instance and companion) are
+  deprecated: pass a `SignatureKeyPair`, to the companion with the suite
+  (`MlsGroup.createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, keyPair)`).
+  A call that passes `leafSignatureKeyPair = null` picks a deprecated
+  overload: leave the argument out instead.
+
 ## To the next release
 
 - **New:** `PublicGroup`, `MlsGroup.stageWelcome` and `StagedWelcome`,
