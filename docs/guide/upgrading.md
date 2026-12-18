@@ -12,6 +12,9 @@
 - An `external_pub` sent as the bare key (ts-mls does this) is accepted.
 - The instance method `createKeyPackage(identity, signingKey, ...)` still
   works; its `signingKey` was always ignored.
+- A PrivateMessage uses up its sender's ratchet generation only once its
+  AEAD check passes (RFC 9420 §9.2). A copy with a damaged ciphertext,
+  delivered first, used to cost the genuine message its key.
 - A KeyPackage's lifetime is checked by the member that commits its Add,
   not again by every receiver: a member reading a week-old backlog, or with a
   skewed clock, no longer refuses a commit the rest of the group applied.

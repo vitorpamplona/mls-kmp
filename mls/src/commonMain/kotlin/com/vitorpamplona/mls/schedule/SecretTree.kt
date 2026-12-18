@@ -165,77 +165,7 @@ public class SecretTree(
     public fun applicationKeyNonceForGeneration(
         leafIndex: Int,
         generation: Int,
-    ): KeyNonceGeneration {
-        // Check skipped keys cache first (out-of-order message for a previously skipped generation)
-        val cachedSecret = skippedKeys.remove(Pair(leafIndex, generation))
-        if (cachedSecret != null) {
-            // Still mark as consumed for replay detection
-            val senderConsumed = consumedGenerations.getOrPut(leafIndex) { mutableSetOf() }
-            if (generation in senderConsumed) {
-                throw StaleGenerationException(leafIndex, generation, null, "Replay detected: generation $generation from sender $leafIndex already consumed")
-            }
-            senderConsumed.add(generation)
-            return deriveKeyNonce(cachedSecret, generation)
-        }
-
-        val state = getOrInitSender(leafIndex)
-
-        if (generation < state.applicationGeneration) {
-            throw StaleGenerationException(
-                leafIndex,
-                generation,
-                state.applicationGeneration,
-                "Generation $generation already consumed (current: ${state.applicationGeneration})",
-            )
-        }
-        // DoS guard: a malicious sender can put any uint32 in the
-        // PrivateMessage generation field, and without this cap a single
-        // packet would force unbounded HKDF-Expand work. See
-        // maxForwardDistance.
-        require(generation - state.applicationGeneration <= maxForwardDistance) {
-            "Application generation jump too large: " +
-                "${generation - state.applicationGeneration} steps (cap $maxForwardDistance); " +
-                "sender $leafIndex from ${state.applicationGeneration} to $generation"
-        }
-
-        // Replay detection: reject if this (sender, generation) was already used
-        val senderConsumed = consumedGenerations.getOrPut(leafIndex) { mutableSetOf() }
-        if (generation in senderConsumed) {
-            throw StaleGenerationException(leafIndex, generation, null, "Replay detected: generation $generation from sender $leafIndex already consumed")
-        }
-        senderConsumed.add(generation)
-
-        // Prune consumed generations below the current minimum for this sender
-        if (senderConsumed.size > MAX_CONSUMED_GENERATIONS_PER_SENDER) {
-            val minGeneration = state.applicationGeneration
-            senderConsumed.removeAll { it < minGeneration }
-        }
-
-        // Fast-forward the ratchet, caching intermediate key/nonce pairs
-        var secret = state.applicationSecret
-        var gen = state.applicationGeneration
-        while (gen < generation) {
-            // Save the intermediate generation's secret for later out-of-order retrieval
-            val cacheKey = Pair(leafIndex, gen)
-            if (skippedKeys.size < outOfOrderTolerance) {
-                skippedKeys[cacheKey] = secret
-            }
-            secret = MlsCryptoProvider.expandWithLabel(secret, "secret", generationContext(gen), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            gen++
-        }
-
-        val result = deriveKeyNonce(secret, generation)
-
-        // Advance past this generation
-        val nextSecret = MlsCryptoProvider.expandWithLabel(secret, "secret", generationContext(generation), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-        senderState[leafIndex] =
-            state.copy(
-                applicationSecret = nextSecret,
-                applicationGeneration = generation + 1,
-            )
-
-        return result
-    }
+    ): KeyNonceGeneration = reserveApplicationKeyNonce(leafIndex, generation).consume()
 
     /**
      * Handshake-ratchet counterpart to [applicationKeyNonceForGeneration].
@@ -250,74 +180,112 @@ public class SecretTree(
     public fun handshakeKeyNonceForGeneration(
         leafIndex: Int,
         generation: Int,
-    ): KeyNonceGeneration {
-        val cachedSecret = handshakeSkippedKeys.remove(Pair(leafIndex, generation))
-        if (cachedSecret != null) {
-            val senderConsumed = consumedHandshakeGenerations.getOrPut(leafIndex) { mutableSetOf() }
-            if (generation in senderConsumed) {
-                throw StaleGenerationException(
-                    leafIndex,
-                    generation,
-                    null,
-                    "Replay detected: handshake generation $generation from sender $leafIndex already consumed",
-                )
+    ): KeyNonceGeneration = reserveHandshakeKeyNonce(leafIndex, generation).consume()
+
+    /**
+     * The (key, nonce) of an APPLICATION [generation] from [leafIndex], derived
+     * but not yet used up: nothing changes until [ReservedKeyNonce.consume].
+     * A receiver opens the message first and consumes only if the AEAD
+     * accepts it (RFC 9420 §9.2: a value is consumed once used to
+     * "(successfully) decrypt" a message), so a tampered copy delivered
+     * first cannot use up the genuine message's key.
+     *
+     * Refuses a generation already used, or too far ahead, as
+     * [applicationKeyNonceForGeneration] does.
+     */
+    internal fun reserveApplicationKeyNonce(
+        leafIndex: Int,
+        generation: Int,
+    ): ReservedKeyNonce = reserve(leafIndex, generation, handshake = false)
+
+    /** Handshake-ratchet counterpart to [reserveApplicationKeyNonce]. */
+    internal fun reserveHandshakeKeyNonce(
+        leafIndex: Int,
+        generation: Int,
+    ): ReservedKeyNonce = reserve(leafIndex, generation, handshake = true)
+
+    /**
+     * Shared by both ratchets: the key and nonce for [generation], from the
+     * skipped-generation cache or by stepping the sender's chain forward on
+     * copies. The cache entry, the generations skipped on the way, the new
+     * chain position and the replay record are written only on consume.
+     */
+    private fun reserve(
+        leafIndex: Int,
+        generation: Int,
+        handshake: Boolean,
+    ): ReservedKeyNonce {
+        val skipped = if (handshake) handshakeSkippedKeys else skippedKeys
+        val consumed = if (handshake) consumedHandshakeGenerations else consumedGenerations
+        val ratchet = if (handshake) "handshake generation" else "generation"
+
+        // Replay detection: reject if this (sender, generation) was already used.
+        fun requireNotReplayed() {
+            if (generation in consumed[leafIndex].orEmpty()) {
+                throw StaleGenerationException(leafIndex, generation, null, "Replay detected: $ratchet $generation from sender $leafIndex already consumed")
             }
-            senderConsumed.add(generation)
-            return deriveKeyNonce(cachedSecret, generation)
+        }
+
+        // An out-of-order message for a previously skipped generation.
+        val cacheKey = Pair(leafIndex, generation)
+        skipped[cacheKey]?.let { cachedSecret ->
+            requireNotReplayed()
+            return ReservedKeyNonce(deriveKeyNonce(cachedSecret, generation), fresh = emptyList()) {
+                skipped.remove(cacheKey)
+                consumed.getOrPut(leafIndex) { mutableSetOf() }.add(generation)
+            }
         }
 
         val state = getOrInitSender(leafIndex)
-
-        if (generation < state.handshakeGeneration) {
+        val current = if (handshake) state.handshakeGeneration else state.applicationGeneration
+        if (generation < current) {
             throw StaleGenerationException(
                 leafIndex,
                 generation,
-                state.handshakeGeneration,
-                "Handshake generation $generation already consumed (current: ${state.handshakeGeneration})",
+                current,
+                "${if (handshake) "Handshake generation" else "Generation"} $generation already consumed (current: $current)",
             )
         }
-        require(generation - state.handshakeGeneration <= maxForwardDistance) {
-            "Handshake generation jump too large: " +
-                "${generation - state.handshakeGeneration} steps (cap $maxForwardDistance); " +
-                "sender $leafIndex from ${state.handshakeGeneration} to $generation"
+        // DoS guard: a malicious sender can put any uint32 in the
+        // PrivateMessage generation field, and without this cap a single
+        // packet would force unbounded HKDF-Expand work. See
+        // maxForwardDistance.
+        require(generation - current <= maxForwardDistance) {
+            "${if (handshake) "Handshake" else "Application"} generation jump too large: " +
+                "${generation - current} steps (cap $maxForwardDistance); " +
+                "sender $leafIndex from $current to $generation"
         }
+        requireNotReplayed()
 
-        val senderConsumed = consumedHandshakeGenerations.getOrPut(leafIndex) { mutableSetOf() }
-        if (generation in senderConsumed) {
-            throw StaleGenerationException(
-                leafIndex,
-                generation,
-                null,
-                "Replay detected: handshake generation $generation from sender $leafIndex already consumed",
-            )
-        }
-        senderConsumed.add(generation)
-
-        if (senderConsumed.size > MAX_CONSUMED_GENERATIONS_PER_SENDER) {
-            val minGeneration = state.handshakeGeneration
-            senderConsumed.removeAll { it < minGeneration }
-        }
-
-        var secret = state.handshakeSecret
-        var gen = state.handshakeGeneration
-        while (gen < generation) {
-            val cacheKey = Pair(leafIndex, gen)
-            if (handshakeSkippedKeys.size < outOfOrderTolerance) {
-                handshakeSkippedKeys[cacheKey] = secret
-            }
+        // Fast-forward a copy of the chain, remembering the generations it passes.
+        var secret = if (handshake) state.handshakeSecret else state.applicationSecret
+        val passed = mutableListOf<Pair<Int, ByteArray>>()
+        for (gen in current until generation) {
+            passed.add(gen to secret)
             secret = MlsCryptoProvider.expandWithLabel(secret, "secret", generationContext(gen), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            gen++
         }
+        val reached = secret
+        // Secrets derived here and not yet held anywhere else: wiped if the reservation is discarded.
+        val fresh = passed.drop(1).map { it.second } + listOfNotNull(reached.takeIf { generation > current })
 
-        val result = deriveKeyNonce(secret, generation)
-        val nextSecret = MlsCryptoProvider.expandWithLabel(secret, "secret", generationContext(generation), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-        senderState[leafIndex] =
-            state.copy(
-                handshakeSecret = nextSecret,
-                handshakeGeneration = generation + 1,
-            )
-
-        return result
+        return ReservedKeyNonce(deriveKeyNonce(reached, generation), fresh) {
+            val senderConsumed = consumed.getOrPut(leafIndex) { mutableSetOf() }
+            senderConsumed.add(generation)
+            // Prune consumed generations below the current minimum for this sender
+            if (senderConsumed.size > MAX_CONSUMED_GENERATIONS_PER_SENDER) senderConsumed.removeAll { it < current }
+            // Save the intermediate generations' secrets for later out-of-order retrieval
+            for ((gen, intermediate) in passed) {
+                if (skipped.size < outOfOrderTolerance) skipped[Pair(leafIndex, gen)] = intermediate
+            }
+            // Advance past this generation
+            val nextSecret = MlsCryptoProvider.expandWithLabel(reached, "secret", generationContext(generation), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+            senderState[leafIndex] =
+                if (handshake) {
+                    state.copy(handshakeSecret = nextSecret, handshakeGeneration = generation + 1)
+                } else {
+                    state.copy(applicationSecret = nextSecret, applicationGeneration = generation + 1)
+                }
+        }
     }
 
     /**
@@ -506,6 +474,38 @@ public data class SenderRatchetState(
     }
 
     override fun hashCode(): Int = 31 * handshakeGeneration + applicationGeneration
+}
+
+/**
+ * A received generation's key and nonce from [SecretTree.reserveApplicationKeyNonce]
+ * or [SecretTree.reserveHandshakeKeyNonce], not yet used up. Settle it once,
+ * before the tree is used again: [consume] when the message opened, [discard]
+ * when it did not.
+ */
+internal class ReservedKeyNonce(
+    val keyNonce: KeyNonceGeneration,
+    /** Ratchet secrets derived for this reservation alone, wiped on [discard]. */
+    private val fresh: List<ByteArray>,
+    private val onConsume: () -> Unit,
+) {
+    private var settled = false
+
+    /** Marks the generation used and moves the ratchet past it (RFC 9420 §9.2). */
+    fun consume(): KeyNonceGeneration {
+        check(!settled) { "A reserved key and nonce is settled once" }
+        settled = true
+        onConsume()
+        return keyNonce
+    }
+
+    /** Leaves the ratchet as it was and wipes what was derived for this reservation. */
+    fun discard() {
+        if (settled) return
+        settled = true
+        keyNonce.key.fill(0)
+        keyNonce.nonce.fill(0)
+        fresh.forEach { it.fill(0) }
+    }
 }
 
 public data class KeyNonceGeneration(
