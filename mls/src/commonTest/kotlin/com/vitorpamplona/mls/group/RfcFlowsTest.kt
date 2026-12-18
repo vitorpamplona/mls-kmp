@@ -35,6 +35,7 @@ import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.PreSharedKeyId
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.messages.ProposalOrRef
+import com.vitorpamplona.mls.messages.ProposalType
 import com.vitorpamplona.mls.schedule.KeySchedule
 import com.vitorpamplona.mls.tree.Capabilities
 import com.vitorpamplona.mls.tree.Credential
@@ -487,6 +488,54 @@ class RfcFlowsTest {
         t.alice.processFramedCommit(join.framedCommitBytes)
         assertSameEpoch(t.alice, join.group)
         assertTalk(t.alice, join.group)
+    }
+
+    /** Leaves that list SelfRemove, so a group of them can commit one. */
+    private val leaving = Capabilities(proposals = listOf(ProposalType.SELF_REMOVE.value))
+
+    /** A trio whose leaves list SelfRemove. */
+    private fun leavingTrio(): Trio {
+        val alice = MlsGroup.create("alice".encodeToByteArray(), capabilities = leaving)
+        val b = MlsGroup.createKeyPackage("bob".encodeToByteArray(), capabilities = leaving)
+        val c = MlsGroup.createKeyPackage("carol".encodeToByteArray(), capabilities = leaving)
+        val add = alice.addMembers(listOf(b.keyPackage.toTlsBytes(), c.keyPackage.toTlsBytes()))
+        return Trio(alice, MlsGroup.processWelcome(add.welcomeBytes!!, b), MlsGroup.processWelcome(add.welcomeBytes, c))
+    }
+
+    /**
+     * draft-ietf-mls-extensions-11 §6.3.1: a SelfRemove "is allowed in
+     * external Commits", and a joiner "MUST fetch any pending SelfRemove
+     * Proposals along with the GroupInfo object, and include the SelfRemove
+     * Proposals in its external Commit by reference".
+     */
+    @Test
+    fun anExternalCommitCarriesAPendingSelfRemoveByReference() {
+        val t = leavingTrio()
+        val (leave, _) = t.carol.buildSelfRemoveProposalMessage()
+        val leaveRef = assertIs<ProcessedMessage.StagedProposal>(t.alice.processMessage(leave)).proposalRef
+        t.bob.processMessage(leave)
+
+        val join = MlsGroup.externalJoin(t.alice.groupInfoMessage(), "zara".encodeToByteArray(), capabilities = leaving, selfRemoveProposals = listOf(leave))
+        val references = Commit.decodeTls(TlsReader(join.commitBytes)).proposals.filterIsInstance<ProposalOrRef.Reference>()
+        assertContentEquals(leaveRef, references.single().proposalRef)
+
+        assertIs<ProcessedMessage.AppliedCommit>(t.alice.processMessage(join.framedCommitBytes))
+        assertIs<ProcessedMessage.AppliedCommit>(t.bob.processMessage(join.framedCommitBytes))
+        assertTrue(assertIs<ProcessedMessage.AppliedCommit>(t.carol.processMessage(join.framedCommitBytes)).removedSelf)
+        assertSameEpoch(t.alice, t.bob, join.group)
+        assertEquals(3, t.alice.members().size, "carol left as zara joined")
+        assertTalk(join.group, t.bob)
+    }
+
+    /** Only a SelfRemove may go into an external commit by reference: the joiner refuses to send anything else that way. */
+    @Test
+    fun anExternalJoinTakesOnlySelfRemoveProposals() {
+        val t = leavingTrio()
+        val remove = t.alice.proposalMessage(t.alice.proposeRemove(t.carol.leafIndex))
+        t.bob.processMessage(remove)
+        assertFailsWith<IllegalArgumentException> {
+            MlsGroup.externalJoin(t.alice.groupInfoMessage(), "zara".encodeToByteArray(), capabilities = leaving, selfRemoveProposals = listOf(remove))
+        }
     }
 
     @Test
