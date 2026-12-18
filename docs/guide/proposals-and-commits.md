@@ -14,7 +14,10 @@ publish(proposal) // any member may commit it
 ```
 
 Every member that processes the proposal holds it in its pending pool. The
-next `commit()` by any member includes everything pending. The policy's
+next `commit()` by any member includes everything pending that it can
+validly commit. Where pending proposals conflict it picks one: a Remove
+over an Update of the same leaf (RFC 9420 §12.2), and a member's SelfRemove
+over a Remove of it (draft-ietf-mls-extensions §6.3.1). The policy's
 `authorizeProposal` can refuse a proposal on arrival; `authorizeCommit`
 sees the full list before a commit is built or applied.
 

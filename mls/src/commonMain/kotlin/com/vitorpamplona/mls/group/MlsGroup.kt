@@ -1426,9 +1426,11 @@ public class MlsGroup private constructor(
     /**
      * The pending proposals a commit of ours can carry, chosen the way RFC 9420
      * §12.2 asks a committer to when the pool holds conflicting ones: a Remove
-     * beats an Update of the same leaf, the newest Update of a leaf wins, other
-     * proposals beat a ReInit, the last GroupContextExtensions wins, and the
-     * first of several identical PSKs or Adds of one client is kept.
+     * beats an Update of the same leaf, a SelfRemove beats a Remove of its
+     * sender's leaf (draft-ietf-mls-extensions §6.3.1), the newest Update of a
+     * leaf wins, other proposals beat a ReInit, the last GroupContextExtensions
+     * wins, and the first of several identical PSKs or Adds of one client is
+     * kept.
      *
      * Our own Updates are left out — the UpdatePath carries the rotation — as
      * are proposals that would remove us: a committer cannot commit its own
@@ -1456,6 +1458,9 @@ public class MlsGroup private constructor(
 
         val removed = mutableSetOf<Int>()
         candidates.forEach { p -> removedLeafOf(p)?.let { removed.add(it) } }
+        // draft-ietf-mls-extensions §6.3.1: a Remove of a leaf with a pending
+        // SelfRemove is invalid, whichever arrived first.
+        val selfRemoved = candidates.filter { it.proposal is Proposal.SelfRemove }.mapTo(mutableSetOf()) { it.senderLeafIndex }
 
         val lastUpdateFor = mutableMapOf<Int, PendingProposal>()
         candidates.forEach { p -> if (p.proposal is Proposal.Update) lastUpdateFor[p.senderLeafIndex] = p }
@@ -1474,7 +1479,7 @@ public class MlsGroup private constructor(
             candidates.filter { p ->
                 when (val q = p.proposal) {
                     is Proposal.Update -> p.senderLeafIndex !in removed && lastUpdateFor[p.senderLeafIndex] === p
-                    is Proposal.Remove -> removedSeen.add(q.removedLeafIndex)
+                    is Proposal.Remove -> q.removedLeafIndex !in selfRemoved && removedSeen.add(q.removedLeafIndex)
                     is Proposal.SelfRemove -> removedSeen.add(p.senderLeafIndex)
                     is Proposal.GroupContextExtensions -> p === lastGce
                     is Proposal.Psk -> pskSeen.add(q.psk.identityKey())
