@@ -1,5 +1,46 @@
 # Upgrading
 
+## To 1.7.0
+
+- `proposeReInit` takes an `MlsCipherSuite` and defaults to the group's own
+  suite; it used to default to `0x0001`, which on a `0x0020` group proposed a
+  move to a classical suite. A ReInit to a version or suite this engine does
+  not implement is refused when proposed, received or committed.
+- The instance `createKeyPackage(identity, signingKey, ...)` makes a
+  KeyPackage in the group's suite (it made a `0x0001` one whatever the
+  group's suite), and takes the leaf key as a `SignatureKeyPair`. The
+  overloads taking an `Ed25519KeyPair` (instance and companion) are
+  deprecated: pass a `SignatureKeyPair`, to the companion with the suite
+  (`MlsGroup.createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, keyPair)`).
+  A call that passes `leafSignatureKeyPair = null` picks a deprecated
+  overload: leave the argument out instead.
+- Every HPKE public key a group admits must be one encapsulation accepts
+  (`MlsCipherSuite.isValidHpkePublicKey`): a KeyPackage's `init_key`, every
+  leaf's `encryption_key`, UpdatePath node keys, a joined tree's parent
+  nodes and `external_pub`, which must also be of the group's suite's size.
+  An X25519 key of small order, or an X-Wing key whose ML-KEM half fails the
+  FIPS 203 check, used to be admitted, after which every commit that
+  encrypted to it failed for every member.
+- The low-level functions that take a suite no longer default to `0x0001`:
+  `Framing.sign`/`verify`/`membershipTag`/`proposalRef`, `PrivateMessageCodec`,
+  `KeySchedule` (constructor, `pskSecret`, `mlsExporter`), `SecretTree`,
+  `RatchetTree.treeHash`/`treeHashWithLeafCount`, every `TreeKem` function and
+  `MlsGroup.verifyTreeParentHashesForJoin`. Pass the group's suite
+  (`group.cipherSuite`). Their forms without a suite still work, as
+  `0x0001`'s, and are deprecated. `TreeKem.generate(tree, leaf,
+  firstPathSecret, suite)` keeps 1.6.0's order, with `firstPathSecret` null
+  for a random one. `PendingProposal.proposalRef` (the `0x0001` reference) is
+  deprecated: use `proposalRef(suite)`.
+- `MlsCipherSuite` keeps the labeled MLS operations public. Its unlabeled
+  primitives are internal (`sign`, `verify`, `randomBytes`, `hkdfExpand`,
+  `mac`, `hpkeSeal`, `hpkeOpen`, `hpkeExportSender`, `hpkeExportReceiver`),
+  except `hkdfExtract`, `aeadEncrypt` and `aeadDecrypt`, which a binding
+  re-deriving a Welcome needs: they take `@OptIn(DelicateMlsApi::class)`.
+- New on `MlsCipherSuite`: `signaturePrivateKeyLength` (64 for `0x0001`, 32
+  for `0x0020`) and `signatureKeyPairFromSeed(seed)`, the same 32-byte seed
+  for every suite. `createKeyPackage` refuses a leaf key pair whose private
+  key is not its public key's.
+
 ## To the next release
 
 - **New:** `PublicGroup`, `MlsGroup.stageWelcome` and `StagedWelcome`,

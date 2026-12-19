@@ -30,3 +30,19 @@ include(":mls")
 
 // The mlswg interop test-runner client: a gRPC server driving the engine. JVM only, not published.
 include(":interop-client")
+
+// crypto-kmp (vitorpamplona/crypto-kmp) comes from Nostr + Blossom. To change it alongside the
+// engine, point Gradle at a local checkout and it builds that checkout instead of the published
+// artifact:
+//   ./gradlew -PcryptoKmpDir=../crypto-kmp :mls:jvmTest
+// When this build is itself an included build (marmot-kmp's or Amethyst's -PmlsKmpDir), the outer
+// build includes that checkout once for the whole composite, so skip it here.
+val isIncludedBuild = gradle.parent != null
+
+providers.gradleProperty("cryptoKmpDir").orNull?.takeUnless { isIncludedBuild }?.let { dir ->
+    includeBuild(dir) {
+        dependencySubstitution {
+            substitute(module("com.vitorpamplona.crypto:crypto")).using(project(":crypto"))
+        }
+    }
+}

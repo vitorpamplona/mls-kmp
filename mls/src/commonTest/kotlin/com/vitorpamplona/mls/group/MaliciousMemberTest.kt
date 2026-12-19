@@ -23,7 +23,9 @@ package com.vitorpamplona.mls.group
 import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.crypto.curve25519.Ed25519KeyPair
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -129,8 +131,8 @@ class MaliciousMemberTest {
         val state = sender.saveState()
         val ctx = state.groupContext.toTlsBytes()
         val content = FramedContent(groupId, epoch, Sender(SenderType.MEMBER, senderLeaf), ByteArray(0), ContentType.COMMIT, Commit(proposals, path).toTlsBytes())
-        val signature = signatureOverride ?: Framing.sign(signingKey ?: state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx)
-        val tag = membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, confirmationTag)
+        val signature = signatureOverride ?: Framing.sign(signingKey ?: state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx, suite = MlsCipherSuite.DEFAULT)
+        val tag = membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, confirmationTag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, tag)).toTlsBytes()
     }
 
@@ -154,8 +156,8 @@ class MaliciousMemberTest {
         val state = w.alice.saveState()
         val ctx = state.groupContext.toTlsBytes()
         val content = FramedContent(groupId, epoch, sender, ByteArray(0), ContentType.PROPOSAL, proposal.toTlsBytes())
-        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, if (sender.senderType == SenderType.MEMBER || sender.senderType == SenderType.NEW_MEMBER_COMMIT) ctx else null)
-        val tag = if (withMembershipTag) membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, null) else null
+        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, if (sender.senderType == SenderType.MEMBER || sender.senderType == SenderType.NEW_MEMBER_COMMIT) ctx else null, suite = MlsCipherSuite.DEFAULT)
+        val tag = if (withMembershipTag) membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, null, suite = MlsCipherSuite.DEFAULT) else null
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, tag)).toTlsBytes()
     }
 
@@ -172,7 +174,7 @@ class MaliciousMemberTest {
         val pub = PublicMessage.decodeTls(TlsReader(MlsMessage.decodeTls(TlsReader(honest)).payload))
         val state = w.alice.saveState()
         val tag = confirmationTag(pub.confirmationTag!!)
-        val membership = Framing.membershipTag(state.epochSecrets.membershipKey, pub.framedContent(), state.groupContext.toTlsBytes(), pub.signature, tag)
+        val membership = Framing.membershipTag(state.epochSecrets.membershipKey, pub.framedContent(), state.groupContext.toTlsBytes(), pub.signature, tag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(pub.copy(confirmationTag = tag, membershipTag = membership)).toTlsBytes()
     }
 
@@ -209,7 +211,7 @@ class MaliciousMemberTest {
             w.alice
                 .pendingProposalsSnapshot()
                 .last()
-                .proposalRef!!,
+                .proposalRef(MlsCipherSuite.DEFAULT)!!,
         )
     }
 
@@ -232,6 +234,7 @@ class MaliciousMemberTest {
                     .saveState()
                     .groupContext
                     .toTlsBytes(),
+                suite = MlsCipherSuite.DEFAULT,
             )
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, pub.confirmationTag, null)).toTlsBytes()
     }
@@ -314,6 +317,7 @@ class MaliciousMemberTest {
             },
             Case("two group context extensions", "Multiple GroupContextExtensions") { w -> forge(w.alice, inline(Proposal.GroupContextExtensions(emptyList()), Proposal.GroupContextExtensions(emptyList()))) },
             Case("reinit with other proposals", "ReInit proposal must be committed alone") { w -> forge(w.alice, inline(Proposal.ReInit(ByteArray(32), 1, 1, emptyList()), Proposal.Remove(w.carol.leafIndex))) },
+            Case("a reinit to a ciphersuite this engine lacks", "does not implement") { w -> forge(w.alice, inline(Proposal.ReInit(ByteArray(32), 1, 0x0002, emptyList()))) },
             Case("external init in a member commit", "Only an external commit") { w -> forge(w.alice, inline(Proposal.ExternalInit(ByteArray(32)))) },
             Case("a proposal type some member does not support", "does not support proposal type") { w -> forge(w.alice, inline(Proposal.Custom(0xF0F0, ByteArray(1)))) },
             Case("an add with a forged key package", "Invalid KeyPackage signature") { w ->
@@ -353,14 +357,14 @@ class MaliciousMemberTest {
             Case("an add whose init key is its encryption key", "init_key equals") { w -> add(w, keyPackage(edit = { it.copy(initKey = it.leafNode.encryptionKey) })) },
             Case("an add of a member already in the group", "Duplicate signature key") { w ->
                 val bobsKey =
-                    Ed25519KeyPair(
+                    SignatureKeyPair(
                         w.bob.saveState().signingPrivateKey,
                         w.alice
                             .members()
                             .first { it.first == w.bob.leafIndex }
                             .second.signatureKey,
                     )
-                forge(w.alice, inline(Proposal.Add(MlsGroup.createKeyPackage("bob".encodeToByteArray(), leafSignatureKeyPair = bobsKey).keyPackage)))
+                forge(w.alice, inline(Proposal.Add(MlsGroup.createKeyPackage("bob".encodeToByteArray(), MlsCipherSuite.DEFAULT, leafSignatureKeyPair = bobsKey).keyPackage)))
             },
             Case("two adds of one client", "Duplicate") { w ->
                 val kp = bundle("dave").keyPackage
@@ -418,6 +422,14 @@ class MaliciousMemberTest {
             Case("a proposal to remove a blank leaf", "Cannot remove blank leaf") { w -> forgeProposal(w, Proposal.Remove(7)) },
             Case("a psk proposal with a short nonce", "psk_nonce") { w -> forgeProposal(w, Proposal.Psk(PreSharedKeyId.External("x".encodeToByteArray(), ByteArray(3)))) },
             Case("a reinit proposal to an older version", "older protocol version") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 0, 1, emptyList())) },
+            Case("a reinit proposal to a ciphersuite this engine lacks", "does not implement") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 1, 0x0002, emptyList())) },
+            Case("an add whose key package has a low-order init key", "not a valid HPKE public key") { w -> add(w, keyPackage(edit = { it.copy(initKey = LOW_ORDER_X25519) })) },
+            Case("an add whose leaf has a low-order encryption key", "not a valid HPKE public key") { w -> add(w, keyPackage(leaf = { it.copy(encryptionKey = LOW_ORDER_X25519) })) },
+            Case("an update path with a low-order node key", "not a valid HPKE public key") { w ->
+                val honest = w.alice.stageCommit().also { w.alice.clearPendingCommit() }
+                val path = Commit.decodeTls(TlsReader(honest.commitBytes)).updatePath!!
+                forge(w.alice, inline(), path.copy(nodes = path.nodes.mapIndexed { i, n -> if (i == 0) n.copy(encryptionKey = LOW_ORDER_X25519) else n }))
+            },
             Case("an update proposal that keeps its leaf's encryption key", "Update proposal reuses") { w ->
                 val unsigned = leafOf(w, w.alice).copy(leafNodeSource = LeafNodeSource.UPDATE, lifetime = null, parentHash = null)
                 val leaf = unsigned.copy(signature = MlsCryptoProvider.signWithLabel(w.alice.saveState().signingPrivateKey, "LeafNodeTBS", unsigned.encodeTbs(w.alice.groupId, w.alice.leafIndex)))
@@ -486,5 +498,8 @@ class MaliciousMemberTest {
     private companion object {
         /** A credential type no default leaf lists. */
         const val OTHER_CREDENTIAL = 0xF0F1
+
+        /** u = 0, the X25519 point of order 2: every Diffie-Hellman with it is all zeros (RFC 7748 §6.1). */
+        val LOW_ORDER_X25519 = ByteArray(32)
     }
 }

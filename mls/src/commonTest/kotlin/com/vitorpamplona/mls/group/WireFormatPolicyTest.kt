@@ -168,10 +168,10 @@ class WireFormatPolicyTest {
     private fun privateSelfRemove(bob: MlsGroup): ByteArray {
         val state = bob.saveState()
         val content = FramedContent(bob.groupId, bob.epoch, Sender(SenderType.MEMBER, bob.leafIndex), ByteArray(0), ContentType.PROPOSAL, Proposal.SelfRemove().toTlsBytes())
-        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, state.groupContext.toTlsBytes())
-        val secrets = SecretTree(state.encryptionSecret, bob.members().size).apply { importSenderStates(state.senderRatchetStates) }
+        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, state.groupContext.toTlsBytes(), bob.cipherSuite)
+        val secrets = SecretTree(state.encryptionSecret, bob.members().size, suite = bob.cipherSuite).apply { importSenderStates(state.senderRatchetStates) }
         val keyNonce = secrets.nextHandshakeKeyNonce(bob.leafIndex)
-        return MlsMessage.fromPrivateMessage(PrivateMessageCodec.seal(content, signature, null, keyNonce, state.epochSecrets.senderDataSecret)).toTlsBytes()
+        return MlsMessage.fromPrivateMessage(PrivateMessageCodec.seal(content, signature, null, keyNonce, state.epochSecrets.senderDataSecret, suite = bob.cipherSuite)).toTlsBytes()
     }
 
     /**

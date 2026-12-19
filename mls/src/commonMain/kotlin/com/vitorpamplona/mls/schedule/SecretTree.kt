@@ -20,7 +20,7 @@
  */
 package com.vitorpamplona.mls.schedule
 
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.tree.BinaryTree
 
 /**
@@ -56,7 +56,20 @@ public class SecretTree(
     private val maxForwardDistance: Int = DEFAULT_MAX_FORWARD_DISTANCE,
     /** How many skipped generations' keys are kept for late, out-of-order messages. */
     private val outOfOrderTolerance: Int = DEFAULT_OUT_OF_ORDER_TOLERANCE,
+    /** The group's ciphersuite: its KDF, `Nh` and AEAD key and nonce sizes. */
+    private val suite: MlsCipherSuite,
 ) {
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("SecretTree(encryptionSecret, leafCount, maxForwardDistance, outOfOrderTolerance, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
+    public constructor(
+        encryptionSecret: ByteArray,
+        leafCount: Int,
+        maxForwardDistance: Int = DEFAULT_MAX_FORWARD_DISTANCE,
+        outOfOrderTolerance: Int = DEFAULT_OUT_OF_ORDER_TOLERANCE,
+    ) : this(encryptionSecret, leafCount, maxForwardDistance, outOfOrderTolerance, MlsCipherSuite.DEFAULT)
+
     /** Per-sender ratchet state: (handshake generation, handshake secret, app generation, app secret) */
     private val senderState = mutableMapOf<Int, SenderRatchetState>()
 
@@ -116,11 +129,11 @@ public class SecretTree(
 
         // Advance ratchet: DeriveTreeSecret(secret_[N], "secret", N, Nh)
         val nextSecret =
-            MlsCryptoProvider.expandWithLabel(
+            suite.expandWithLabel(
                 state.applicationSecret,
                 "secret",
                 generationContext(state.applicationGeneration),
-                MlsCryptoProvider.HASH_OUTPUT_LENGTH,
+                suite.hashLength,
             )
         senderState[leafIndex] =
             state.copy(
@@ -139,11 +152,11 @@ public class SecretTree(
         val result = deriveKeyNonce(state.handshakeSecret, state.handshakeGeneration)
 
         val nextSecret =
-            MlsCryptoProvider.expandWithLabel(
+            suite.expandWithLabel(
                 state.handshakeSecret,
                 "secret",
                 generationContext(state.handshakeGeneration),
-                MlsCryptoProvider.HASH_OUTPUT_LENGTH,
+                suite.hashLength,
             )
         senderState[leafIndex] =
             state.copy(
@@ -262,7 +275,7 @@ public class SecretTree(
         val passed = mutableListOf<Pair<Int, ByteArray>>()
         for (gen in current until generation) {
             passed.add(gen to secret)
-            secret = MlsCryptoProvider.expandWithLabel(secret, "secret", generationContext(gen), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+            secret = suite.expandWithLabel(secret, "secret", generationContext(gen), suite.hashLength)
         }
         val reached = secret
         // Secrets derived here and not yet held anywhere else: wiped if the reservation is discarded.
@@ -278,7 +291,7 @@ public class SecretTree(
                 if (skipped.size < outOfOrderTolerance) skipped[Pair(leafIndex, gen)] = intermediate
             }
             // Advance past this generation
-            val nextSecret = MlsCryptoProvider.expandWithLabel(reached, "secret", generationContext(generation), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+            val nextSecret = suite.expandWithLabel(reached, "secret", generationContext(generation), suite.hashLength)
             senderState[leafIndex] =
                 if (handshake) {
                     state.copy(handshakeSecret = nextSecret, handshakeGeneration = generation + 1)
@@ -309,18 +322,18 @@ public class SecretTree(
     ): KeyNonceGeneration {
         val genCtx = generationContext(generation)
         val key =
-            MlsCryptoProvider.expandWithLabel(
+            suite.expandWithLabel(
                 secret,
                 "key",
                 genCtx,
-                MlsCryptoProvider.AEAD_KEY_LENGTH,
+                suite.aeadKeyLength,
             )
         val nonce =
-            MlsCryptoProvider.expandWithLabel(
+            suite.expandWithLabel(
                 secret,
                 "nonce",
                 genCtx,
-                MlsCryptoProvider.AEAD_NONCE_LENGTH,
+                suite.aeadNonceLength,
             )
         return KeyNonceGeneration(key, nonce, generation)
     }
@@ -329,18 +342,18 @@ public class SecretTree(
         senderState.getOrPut(leafIndex) {
             val leafSecret = getLeafSecret(leafIndex)
             val handshakeSecret =
-                MlsCryptoProvider.expandWithLabel(
+                suite.expandWithLabel(
                     leafSecret,
                     "handshake",
                     ByteArray(0),
-                    MlsCryptoProvider.HASH_OUTPUT_LENGTH,
+                    suite.hashLength,
                 )
             val applicationSecret =
-                MlsCryptoProvider.expandWithLabel(
+                suite.expandWithLabel(
                     leafSecret,
                     "application",
                     ByteArray(0),
-                    MlsCryptoProvider.HASH_OUTPUT_LENGTH,
+                    suite.hashLength,
                 )
             SenderRatchetState(handshakeSecret, 0, applicationSecret, 0)
         }
@@ -389,8 +402,8 @@ public class SecretTree(
         var currentSecret = nodeSecrets.remove(path[start])!!
         for (k in start until path.size - 1) {
             val node = path[k]
-            val left = MlsCryptoProvider.expandWithLabel(currentSecret, "tree", "left".encodeToByteArray(), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            val right = MlsCryptoProvider.expandWithLabel(currentSecret, "tree", "right".encodeToByteArray(), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+            val left = suite.expandWithLabel(currentSecret, "tree", "left".encodeToByteArray(), suite.hashLength)
+            val right = suite.expandWithLabel(currentSecret, "tree", "right".encodeToByteArray(), suite.hashLength)
             // keep the other child's secret for the senders under it
             if (path[k + 1] == BinaryTree.left(node)) {
                 nodeSecrets[BinaryTree.right(node)] = right

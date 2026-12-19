@@ -25,7 +25,7 @@ import com.vitorpamplona.mls.codec.TlsSerializable
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentsList
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.tree.Extension
 import com.vitorpamplona.mls.tree.LeafNode
 
@@ -73,7 +73,7 @@ public data class MlsKeyPackage(
      */
     public fun reference(): ByteArray {
         val encoded = toTlsBytes()
-        return MlsCryptoProvider.refHash("MLS 1.0 KeyPackage Reference", encoded)
+        return MlsCipherSuite.forId(cipherSuite).refHash("MLS 1.0 KeyPackage Reference", encoded)
     }
 
     /**
@@ -114,7 +114,8 @@ public data class MlsKeyPackage(
      */
     public fun verifySignature(): Boolean {
         val tbs = encodeTbs()
-        return MlsCryptoProvider.verifyWithLabel(
+        val suite = MlsCipherSuite.forIdOrNull(cipherSuite) ?: return false
+        return suite.verifyWithLabel(
             leafNode.signatureKey,
             "KeyPackageTBS",
             tbs,
@@ -149,8 +150,8 @@ public data class MlsKeyPackage(
             val version = reader.readUint16()
             require(version == 1) { "Unsupported MLS version: $version" }
             val cipherSuite = reader.readUint16()
-            require(cipherSuite == 1) {
-                "Unsupported ciphersuite: $cipherSuite (only MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 = 0x0001 is supported)"
+            require(MlsCipherSuite.forIdOrNull(cipherSuite) != null) {
+                "Unsupported ciphersuite: $cipherSuite (this engine implements ${MlsCipherSuite.SUPPORTED_IDS.joinToString { "0x" + it.toString(16).padStart(4, '0') }})"
             }
             return MlsKeyPackage(
                 version = version,

@@ -23,7 +23,7 @@ package com.vitorpamplona.mls.tree
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsSerializable
 import com.vitorpamplona.mls.codec.TlsWriter
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 
 /**
  * MLS Ratchet Tree (RFC 9420 Section 7).
@@ -42,9 +42,22 @@ import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 public class RatchetTree(
     initialLeafCount: Int = 0,
 ) {
-    /** Node storage: null means blank */
+    /** Node storage: null means blank. Every change to an entry goes through [put] or [dropLast]. */
     private val nodes = mutableListOf<TreeNode?>()
     private var _leafCount: Int = initialLeafCount
+
+    /**
+     * Tree hashes (RFC 9420 §7.9) under [hashesSuite] by node index, as [treeHashNode] computed
+     * them. A node's hash covers its own subtree and nothing else (the children of a node follow
+     * from its index alone), so a change to one node drops its hash and its ancestors' and no
+     * other ([nodeChanged]). The arrays are shared: never handed out where a caller could change
+     * them.
+     */
+    private var hashes = HashMap<Int, ByteArray>()
+    private var hashesSuite: MlsCipherSuite? = null
+
+    /** The highest level of any node in [hashes]: no ancestor above it can be cached. */
+    private var hashesMaxLevel = -1
 
     public val leafCount: Int get() = _leafCount
 
@@ -69,12 +82,14 @@ public class RatchetTree(
         }
         val nodeIdx = BinaryTree.leafToNode(leafIndex)
         ensureCapacity(nodeIdx)
-        nodes[nodeIdx] =
+        put(
+            nodeIdx,
             if (leafNode != null) {
                 TreeNode.Leaf(leafNode)
             } else {
                 null
-            }
+            },
+        )
     }
 
     /** Set a parent node at the given node index */
@@ -84,12 +99,44 @@ public class RatchetTree(
     ) {
         require(BinaryTree.isParent(nodeIndex)) { "Node $nodeIndex is not a parent index" }
         ensureCapacity(nodeIndex)
-        nodes[nodeIndex] =
+        put(
+            nodeIndex,
             if (parentNode != null) {
                 TreeNode.Parent(parentNode)
             } else {
                 null
-            }
+            },
+        )
+    }
+
+    /** Sets node [nodeIndex] (within [nodes]) and drops the tree hashes that covered it. */
+    private fun put(
+        nodeIndex: Int,
+        node: TreeNode?,
+    ) {
+        nodes[nodeIndex] = node
+        nodeChanged(nodeIndex)
+    }
+
+    /** Removes the last stored node, which reads as blank from then on. */
+    private fun dropLast() {
+        val last = nodes.size - 1
+        nodes.removeAt(last)
+        nodeChanged(last)
+    }
+
+    /**
+     * Drops the cached tree hash of [nodeIndex] and of every node whose subtree contains it: at
+     * each level L from the node's own, the one node of level L spanning it,
+     * `(nodeIndex >> (L + 1) << (L + 1)) + 2^L - 1`.
+     */
+    private fun nodeChanged(nodeIndex: Int) {
+        if (hashes.isEmpty()) return
+        var level = BinaryTree.level(nodeIndex)
+        while (level <= hashesMaxLevel) {
+            hashes.remove(((nodeIndex shr (level + 1)) shl (level + 1)) + (1 shl level) - 1)
+            level++
+        }
     }
 
     /** Get a leaf node at the given leaf index */
@@ -162,7 +209,7 @@ public class RatchetTree(
         setLeaf(leafIndex, leafNode)
         for (nodeIdx in BinaryTree.directPath(leafIndex, _leafCount)) {
             if (nodeIdx < nodes.size) {
-                nodes[nodeIdx] = null
+                put(nodeIdx, null)
             }
         }
     }
@@ -182,7 +229,7 @@ public class RatchetTree(
         val directPath = BinaryTree.directPath(leafIndex, _leafCount)
         for (nodeIdx in directPath) {
             if (nodeIdx < nodes.size) {
-                nodes[nodeIdx] = null
+                put(nodeIdx, null)
             }
         }
         // Shrink leafCount past any trailing blanks. Parent nodes that become
@@ -194,7 +241,7 @@ public class RatchetTree(
         }
         val effectiveNodeCount = if (_leafCount > 0) BinaryTree.nodeCount(_leafCount) else 0
         while (nodes.size > effectiveNodeCount) {
-            nodes.removeAt(nodes.size - 1)
+            dropLast()
         }
     }
 
@@ -204,37 +251,59 @@ public class RatchetTree(
      * are all immutable data classes — copying the `nodes` list is enough
      * to isolate future edits.
      */
-    public fun snapshot(): Snapshot = Snapshot(nodes.toList(), _leafCount)
+    public fun snapshot(): Snapshot = Snapshot(nodes.toList(), _leafCount, HashMap(hashes), hashesSuite, hashesMaxLevel)
 
     /** Restore the mutable tree state produced by an earlier [snapshot]. */
     public fun restoreFrom(snapshot: Snapshot) {
         nodes.clear()
         nodes.addAll(snapshot.nodes)
         _leafCount = snapshot.leafCount
+        // The hashes cached when the snapshot was taken are those of exactly these nodes.
+        hashes = HashMap(snapshot.hashes)
+        hashesSuite = snapshot.hashesSuite
+        hashesMaxLevel = snapshot.hashesMaxLevel
     }
 
     /** Opaque capture of the ratchet tree's mutable state. */
     public class Snapshot internal constructor(
         internal val nodes: List<TreeNode?>,
         internal val leafCount: Int,
+        internal val hashes: Map<Int, ByteArray> = emptyMap(),
+        internal val hashesSuite: MlsCipherSuite? = null,
+        internal val hashesMaxLevel: Int = -1,
     )
+
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("treeHash(suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
+    public fun treeHash(): ByteArray = treeHash(MlsCipherSuite.DEFAULT)
 
     /**
      * Compute the tree hash for this ratchet tree (RFC 9420 Section 7.9).
      * Used in GroupContext to bind the group state to the tree.
      */
-    public fun treeHash(): ByteArray {
+    public fun treeHash(suite: MlsCipherSuite): ByteArray {
         val rootIdx = BinaryTree.root(_leafCount)
-        return treeHashNode(rootIdx)
+        return treeHashNode(rootIdx, suite).copyOf()
     }
+
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("treeHashWithLeafCount(logicalLeafCount, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
+    public fun treeHashWithLeafCount(logicalLeafCount: Int): ByteArray = treeHashWithLeafCount(logicalLeafCount, MlsCipherSuite.DEFAULT)
 
     /**
      * Compute tree hash using a specific logical leaf count.
      * Used when the serialized tree has more nodes than the logical tree.
      */
-    public fun treeHashWithLeafCount(logicalLeafCount: Int): ByteArray {
+    public fun treeHashWithLeafCount(
+        logicalLeafCount: Int,
+        suite: MlsCipherSuite,
+    ): ByteArray {
         val rootIdx = BinaryTree.root(logicalLeafCount)
-        return treeHashNode(rootIdx)
+        return treeHashNode(rootIdx, suite).copyOf()
     }
 
     /**
@@ -244,8 +313,31 @@ public class RatchetTree(
      * Parent: H(uint8(2) || optional<ParentNode> || opaque left_hash<V> || opaque right_hash<V>)
      *
      * The uint8 type discriminant (1=leaf, 2=parent) is part of the hash input.
+     *
+     * Cached per node until the subtree changes; the array returned is shared, so callers must
+     * not change it.
      */
-    internal fun treeHashNode(nodeIndex: Int): ByteArray {
+    internal fun treeHashNode(
+        nodeIndex: Int,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    ): ByteArray {
+        if (hashesSuite !== suite) {
+            hashes.clear()
+            hashesSuite = suite
+            hashesMaxLevel = -1
+        }
+        hashes[nodeIndex]?.let { return it }
+        return computeTreeHashNode(nodeIndex, suite).also {
+            hashes[nodeIndex] = it
+            hashesMaxLevel = maxOf(hashesMaxLevel, BinaryTree.level(nodeIndex))
+        }
+    }
+
+    /** [treeHashNode] of [nodeIndex] itself, its children's hashes from the cache. */
+    private fun computeTreeHashNode(
+        nodeIndex: Int,
+        suite: MlsCipherSuite,
+    ): ByteArray {
         if (BinaryTree.isLeaf(nodeIndex)) {
             val leafIndex = BinaryTree.nodeToLeaf(nodeIndex)
             val writer = TlsWriter()
@@ -258,11 +350,11 @@ public class RatchetTree(
             } else {
                 writer.putUint8(0) // blank
             }
-            return MlsCryptoProvider.hash(writer.toByteArray())
+            return suite.hash(writer.toByteArray())
         }
 
-        val leftHash = treeHashNode(BinaryTree.left(nodeIndex))
-        val rightHash = treeHashNode(BinaryTree.right(nodeIndex))
+        val leftHash = treeHashNode(BinaryTree.left(nodeIndex), suite)
+        val rightHash = treeHashNode(BinaryTree.right(nodeIndex), suite)
 
         val writer = TlsWriter()
         writer.putUint8(2) // TreeHashInput::Parent discriminant
@@ -276,7 +368,7 @@ public class RatchetTree(
         writer.putOpaqueVarInt(leftHash)
         writer.putOpaqueVarInt(rightHash)
 
-        return MlsCryptoProvider.hash(writer.toByteArray())
+        return suite.hash(writer.toByteArray())
     }
 
     /**
@@ -295,7 +387,10 @@ public class RatchetTree(
     internal fun originalTreeHash(
         nodeIndex: Int,
         excludedLeaves: Set<Int>,
+        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): ByteArray {
+        // Nothing to exclude in this subtree: the plain, cached tree hash.
+        if (!subtreeMentions(nodeIndex, excludedLeaves)) return treeHashNode(nodeIndex, suite).copyOf()
         if (BinaryTree.isLeaf(nodeIndex)) {
             val leafIndex = BinaryTree.nodeToLeaf(nodeIndex)
             val writer = TlsWriter()
@@ -308,11 +403,11 @@ public class RatchetTree(
             } else {
                 writer.putUint8(0)
             }
-            return MlsCryptoProvider.hash(writer.toByteArray())
+            return suite.hash(writer.toByteArray())
         }
 
-        val leftHash = originalTreeHash(BinaryTree.left(nodeIndex), excludedLeaves)
-        val rightHash = originalTreeHash(BinaryTree.right(nodeIndex), excludedLeaves)
+        val leftHash = originalTreeHash(BinaryTree.left(nodeIndex), excludedLeaves, suite)
+        val rightHash = originalTreeHash(BinaryTree.right(nodeIndex), excludedLeaves, suite)
 
         val writer = TlsWriter()
         writer.putUint8(2)
@@ -330,7 +425,33 @@ public class RatchetTree(
         writer.putOpaqueVarInt(leftHash)
         writer.putOpaqueVarInt(rightHash)
 
-        return MlsCryptoProvider.hash(writer.toByteArray())
+        return suite.hash(writer.toByteArray())
+    }
+
+    /**
+     * Whether [originalTreeHash] of [nodeIndex] can differ from its tree hash: a leaf of the
+     * subtree is in [leaves], or a parent of it lists one among its `unmerged_leaves`.
+     */
+    private fun subtreeMentions(
+        nodeIndex: Int,
+        leaves: Set<Int>,
+    ): Boolean {
+        if (leaves.isEmpty()) return false
+        val span = (1 shl BinaryTree.level(nodeIndex)) - 1
+        for (i in maxOf(nodeIndex - span, 0)..minOf(nodeIndex + span, nodes.size - 1)) {
+            when (val node = nodes[i]) {
+                is TreeNode.Leaf -> {
+                    if (BinaryTree.nodeToLeaf(i) in leaves) return true
+                }
+
+                is TreeNode.Parent -> {
+                    if (node.parentNode.unmergedLeaves.any { it in leaves }) return true
+                }
+
+                null -> {}
+            }
+        }
+        return false
     }
 
     /**

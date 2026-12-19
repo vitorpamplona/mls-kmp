@@ -24,6 +24,7 @@ import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.group.GroupValidation
 import com.vitorpamplona.mls.group.MlsGroupPolicy
 import com.vitorpamplona.mls.hexToByteArray
@@ -84,7 +85,7 @@ class TreeValidationInteropTest {
             // The logical leaf count = (treeHashes.size + 1) / 2
             val logicalLeafCount = (v.treeHashes.size + 1) / 2
             val rootIdx = BinaryTree.root(logicalLeafCount)
-            val rootHash = tree.treeHashWithLeafCount(logicalLeafCount)
+            val rootHash = tree.treeHashWithLeafCount(logicalLeafCount, suite = MlsCipherSuite.DEFAULT)
             assertEquals(
                 v.treeHashes[rootIdx],
                 rootHash.toHexKey(),
@@ -131,7 +132,7 @@ class TreeValidationInteropTest {
                 GroupContext(
                     groupId = v.groupId.hexToByteArray(),
                     epoch = 0,
-                    treeHash = tree.treeHash(),
+                    treeHash = tree.treeHash(MlsCipherSuite.DEFAULT),
                     confirmedTranscriptHash = ByteArray(0),
                 )
             try {

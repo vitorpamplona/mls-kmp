@@ -21,6 +21,7 @@
 package com.vitorpamplona.mls
 
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PublicMessage
 import com.vitorpamplona.mls.group.MlsGroup
@@ -70,7 +71,7 @@ class MlsGroupFormerEpochTest {
         val retainedExporter = alice.formerExporterSecrets().getValue(formerEpoch)
         assertContentEquals(
             formerExporter,
-            KeySchedule.mlsExporter(retainedExporter, "test", ByteArray(0), 32),
+            KeySchedule.mlsExporter(retainedExporter, "test", ByteArray(0), 32, suite = MlsCipherSuite.DEFAULT),
         )
     }
 

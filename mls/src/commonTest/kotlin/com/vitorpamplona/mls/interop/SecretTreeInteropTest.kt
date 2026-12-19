@@ -22,6 +22,7 @@ package com.vitorpamplona.mls.interop
 
 import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.hexToByteArray
 import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.mls.toHexKey
@@ -51,7 +52,7 @@ class SecretTreeInteropTest {
 
         for ((vectorIdx, v) in vectors.withIndex()) {
             val leafCount = v.leaves.size
-            val secretTree = SecretTree(v.encryptionSecret.hexToByteArray(), leafCount)
+            val secretTree = SecretTree(v.encryptionSecret.hexToByteArray(), leafCount, suite = MlsCipherSuite.DEFAULT)
 
             for ((leafIdx, leafGens) in v.leaves.withIndex()) {
                 for (gen in leafGens) {
@@ -83,7 +84,7 @@ class SecretTreeInteropTest {
 
         for ((vectorIdx, v) in vectors.withIndex()) {
             val leafCount = v.leaves.size
-            val secretTree = SecretTree(v.encryptionSecret.hexToByteArray(), leafCount)
+            val secretTree = SecretTree(v.encryptionSecret.hexToByteArray(), leafCount, suite = MlsCipherSuite.DEFAULT)
 
             for ((leafIdx, leafGens) in v.leaves.withIndex()) {
                 var currentHandshakeGen = 0

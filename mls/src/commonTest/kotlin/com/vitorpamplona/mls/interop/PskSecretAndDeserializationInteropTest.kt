@@ -24,6 +24,7 @@ import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.hexToByteArray
 import com.vitorpamplona.mls.messages.PreSharedKeyId
 import com.vitorpamplona.mls.schedule.KeySchedule
@@ -48,7 +49,7 @@ class PskSecretAndDeserializationInteropTest {
         assertTrue(vectors.isNotEmpty(), "No cipher_suite==1 psk_secret vectors")
         for ((idx, v) in vectors.withIndex()) {
             val psks = v.psks.map { PreSharedKeyId.External(it.pskId.hexToByteArray(), it.pskNonce.hexToByteArray()) to it.psk.hexToByteArray() }
-            assertEquals(v.pskSecret, KeySchedule.pskSecret(psks).toHexKey(), "psk_secret mismatch at vector $idx (${v.psks.size} PSKs)")
+            assertEquals(v.pskSecret, KeySchedule.pskSecret(psks, suite = MlsCipherSuite.DEFAULT).toHexKey(), "psk_secret mismatch at vector $idx (${v.psks.size} PSKs)")
         }
     }
 

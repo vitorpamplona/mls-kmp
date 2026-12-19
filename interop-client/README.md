@@ -14,7 +14,7 @@ and checks that everyone agrees on each epoch.
 test-runner/test-runner -client localhost:50001 -suite 1 -config configs/welcome_join.json
 ```
 
-Ciphersuite 1 only. Ignored: `force_path` (mls-kmp always sends a path
+Ciphersuites 1 and 32 (`0x0020`, `-suite 32`; a ReInit moves between them). Ignored: `force_path` (mls-kmp always sends a path
 except for a SelfRemove-only commit, which the runner never asks for).
 
 `MlsClientServiceTest` replays the runner's scenarios with mls-kmp on every

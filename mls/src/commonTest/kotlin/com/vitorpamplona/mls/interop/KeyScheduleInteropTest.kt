@@ -22,6 +22,7 @@ package com.vitorpamplona.mls.interop
 
 import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.hexToByteArray
 import com.vitorpamplona.mls.schedule.KeySchedule
 import com.vitorpamplona.mls.toHexKey
@@ -58,7 +59,7 @@ class KeyScheduleInteropTest {
                 val commitSecret = epoch.commitSecret.hexToByteArray()
                 val pskSecret = epoch.pskSecret.hexToByteArray()
 
-                val ks = KeySchedule(groupContext)
+                val ks = KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)
                 val secrets = ks.deriveEpochSecrets(commitSecret, initSecret, pskSecret)
 
                 assertEquals(
@@ -135,7 +136,7 @@ class KeyScheduleInteropTest {
                 val commitSecret = epoch.commitSecret.hexToByteArray()
                 val pskSecret = epoch.pskSecret.hexToByteArray()
 
-                val ks = KeySchedule(groupContext)
+                val ks = KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)
                 val secrets = ks.deriveEpochSecrets(commitSecret, initSecret, pskSecret)
 
                 // Test MLS-Exporter
@@ -149,6 +150,7 @@ class KeyScheduleInteropTest {
                         epoch.exporter.label,
                         exporterContext,
                         epoch.exporter.length,
+                        suite = MlsCipherSuite.DEFAULT,
                     )
 
                 assertEquals(

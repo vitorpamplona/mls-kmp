@@ -20,7 +20,7 @@
  */
 package com.vitorpamplona.mls.schedule
 
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 
 /**
  * MLS Key Schedule (RFC 9420 Section 8).
@@ -49,7 +49,15 @@ import com.vitorpamplona.mls.crypto.MlsCryptoProvider
  */
 public class KeySchedule(
     private val groupContext: ByteArray,
+    /** The group's ciphersuite; every derivation runs on its KDF and `Nh`. */
+    private val suite: MlsCipherSuite,
 ) {
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
+    public constructor(groupContext: ByteArray) : this(groupContext, MlsCipherSuite.DEFAULT)
+
     /**
      * Derive a complete set of epoch secrets from commit_secret and init_secret.
      *
@@ -61,13 +69,13 @@ public class KeySchedule(
     public fun deriveEpochSecrets(
         commitSecret: ByteArray,
         initSecret: ByteArray,
-        pskSecret: ByteArray = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH),
+        pskSecret: ByteArray = ByteArray(suite.hashLength),
     ): EpochSecrets {
         // joiner_secret = ExpandWithLabel(
         //     HKDF-Extract(init_secret, commit_secret),
         //     "joiner", GroupContext, Nh)
-        val prk = MlsCryptoProvider.hkdfExtract(initSecret, commitSecret)
-        val joinerSecret = MlsCryptoProvider.expandWithLabel(prk, "joiner", groupContext, MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+        val prk = suite.hkdfExtract(initSecret, commitSecret)
+        val joinerSecret = suite.expandWithLabel(prk, "joiner", groupContext, suite.hashLength)
         return fromJoinerSecret(joinerSecret, pskSecret)
     }
 
@@ -77,29 +85,29 @@ public class KeySchedule(
      */
     public fun fromJoinerSecret(
         joinerSecret: ByteArray,
-        pskSecret: ByteArray = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH),
+        pskSecret: ByteArray = ByteArray(suite.hashLength),
     ): EpochSecrets {
         // member_secret = HKDF-Extract(joiner_secret, psk_secret)
-        val memberSecret = MlsCryptoProvider.hkdfExtract(joinerSecret, pskSecret)
+        val memberSecret = suite.hkdfExtract(joinerSecret, pskSecret)
 
         // welcome_secret = DeriveSecret(member_secret, "welcome")
-        val welcomeSecret = MlsCryptoProvider.deriveSecret(memberSecret, "welcome")
+        val welcomeSecret = suite.deriveSecret(memberSecret, "welcome")
 
         // epoch_secret = ExpandWithLabel(member_secret, "epoch", GroupContext, Nh)
-        val epochSecret = MlsCryptoProvider.expandWithLabel(memberSecret, "epoch", groupContext, MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+        val epochSecret = suite.expandWithLabel(memberSecret, "epoch", groupContext, suite.hashLength)
 
         // Derive individual secrets from epoch_secret
-        val senderDataSecret = MlsCryptoProvider.deriveSecret(epochSecret, "sender data")
-        val encryptionSecret = MlsCryptoProvider.deriveSecret(epochSecret, "encryption")
-        val exporterSecret = MlsCryptoProvider.deriveSecret(epochSecret, "exporter")
-        val epochAuthenticator = MlsCryptoProvider.deriveSecret(epochSecret, "authentication")
-        val externalSecret = MlsCryptoProvider.deriveSecret(epochSecret, "external")
-        val confirmationKey = MlsCryptoProvider.deriveSecret(epochSecret, "confirm")
-        val membershipKey = MlsCryptoProvider.deriveSecret(epochSecret, "membership")
-        val resumptionPsk = MlsCryptoProvider.deriveSecret(epochSecret, "resumption")
+        val senderDataSecret = suite.deriveSecret(epochSecret, "sender data")
+        val encryptionSecret = suite.deriveSecret(epochSecret, "encryption")
+        val exporterSecret = suite.deriveSecret(epochSecret, "exporter")
+        val epochAuthenticator = suite.deriveSecret(epochSecret, "authentication")
+        val externalSecret = suite.deriveSecret(epochSecret, "external")
+        val confirmationKey = suite.deriveSecret(epochSecret, "confirm")
+        val membershipKey = suite.deriveSecret(epochSecret, "membership")
+        val resumptionPsk = suite.deriveSecret(epochSecret, "resumption")
 
         // init_secret for next epoch
-        val nextInitSecret = MlsCryptoProvider.deriveSecret(epochSecret, "init")
+        val nextInitSecret = suite.deriveSecret(epochSecret, "init")
 
         return EpochSecrets(
             joinerSecret = joinerSecret,
@@ -118,6 +126,12 @@ public class KeySchedule(
     }
 
     public companion object {
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("pskSecret(psks, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
+        public fun pskSecret(psks: List<Pair<com.vitorpamplona.mls.messages.PreSharedKeyId, ByteArray>>): ByteArray = pskSecret(psks, MlsCipherSuite.DEFAULT)
+
         /**
          * `psk_secret` (RFC 9420 §8.4) for PSKs in proposal order, each paired
          * with its secret value. All zeros when there are none.
@@ -128,8 +142,11 @@ public class KeySchedule(
          * psk_secret_i    = Extract(salt = psk_input_i, ikm = psk_secret_[i-1])
          * ```
          */
-        public fun pskSecret(psks: List<Pair<com.vitorpamplona.mls.messages.PreSharedKeyId, ByteArray>>): ByteArray {
-            val zero = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
+        public fun pskSecret(
+            psks: List<Pair<com.vitorpamplona.mls.messages.PreSharedKeyId, ByteArray>>,
+            suite: MlsCipherSuite,
+        ): ByteArray {
+            val zero = ByteArray(suite.hashLength)
             var secret = zero
             for ((index, entry) in psks.withIndex()) {
                 val (id, value) = entry
@@ -139,12 +156,23 @@ public class KeySchedule(
                 id.encodeTls(label)
                 label.putUint16(index)
                 label.putUint16(psks.size)
-                val extracted = MlsCryptoProvider.hkdfExtract(zero, value)
-                val input = MlsCryptoProvider.expandWithLabel(extracted, "derived psk", label.toByteArray(), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-                secret = MlsCryptoProvider.hkdfExtract(salt = input, ikm = secret)
+                val extracted = suite.hkdfExtract(zero, value)
+                val input = suite.expandWithLabel(extracted, "derived psk", label.toByteArray(), suite.hashLength)
+                secret = suite.hkdfExtract(salt = input, ikm = secret)
             }
             return secret
         }
+
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("mlsExporter(exporterSecret, label, context, length, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
+        public fun mlsExporter(
+            exporterSecret: ByteArray,
+            label: String,
+            context: ByteArray,
+            length: Int,
+        ): ByteArray = mlsExporter(exporterSecret, label, context, length, MlsCipherSuite.DEFAULT)
 
         /**
          * MLS-Exporter function (RFC 9420 Section 8.5):
@@ -163,7 +191,19 @@ public class KeySchedule(
             label: String,
             context: ByteArray,
             length: Int,
-        ): ByteArray = mlsExporter(exporterSecret, label.encodeToByteArray(), context, length)
+            suite: MlsCipherSuite,
+        ): ByteArray = mlsExporter(exporterSecret, label.encodeToByteArray(), context, length, suite)
+
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("mlsExporter(exporterSecret, label, context, length, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
+        public fun mlsExporter(
+            exporterSecret: ByteArray,
+            label: ByteArray,
+            context: ByteArray,
+            length: Int,
+        ): ByteArray = mlsExporter(exporterSecret, label, context, length, MlsCipherSuite.DEFAULT)
 
         /**
          * MLS-Exporter with raw byte label for non-UTF-8 labels.
@@ -173,10 +213,11 @@ public class KeySchedule(
             label: ByteArray,
             context: ByteArray,
             length: Int,
+            suite: MlsCipherSuite,
         ): ByteArray {
-            val derivedSecret = MlsCryptoProvider.expandWithLabelRaw(exporterSecret, label, ByteArray(0), MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-            val contextHash = MlsCryptoProvider.hash(context)
-            return MlsCryptoProvider.expandWithLabel(derivedSecret, "exported", contextHash, length)
+            val derivedSecret = suite.expandWithLabelRaw(exporterSecret, label, ByteArray(0), suite.hashLength)
+            val contextHash = suite.hash(context)
+            return suite.expandWithLabel(derivedSecret, "exported", contextHash, length)
         }
     }
 }

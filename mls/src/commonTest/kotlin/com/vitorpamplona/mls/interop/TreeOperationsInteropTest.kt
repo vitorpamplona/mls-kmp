@@ -24,6 +24,7 @@ import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.hexToByteArray
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.toHexKey
@@ -62,7 +63,7 @@ class TreeOperationsInteropTest {
             val treeAfterParsed = RatchetTree.decodeTls(TlsReader(treeAfterBytes))
 
             val tree = treeBefore
-            val treeHash = tree.treeHash()
+            val treeHash = tree.treeHash(MlsCipherSuite.DEFAULT)
             assertEquals(
                 v.treeHashBefore,
                 treeHash.toHexKey(),
@@ -89,7 +90,7 @@ class TreeOperationsInteropTest {
                 "tree_after round-trip mismatch at vector $idx",
             )
 
-            val treeHash = tree.treeHash()
+            val treeHash = tree.treeHash(MlsCipherSuite.DEFAULT)
             assertEquals(
                 v.treeHashAfter,
                 treeHash.toHexKey(),
@@ -131,7 +132,7 @@ class TreeOperationsInteropTest {
                 }
             val writer = TlsWriter()
             tree.encodeTls(writer)
-            if (writer.toByteArray().toHexKey() != v.treeAfter || tree.treeHash().toHexKey() != v.treeHashAfter) {
+            if (writer.toByteArray().toHexKey() != v.treeAfter || tree.treeHash(MlsCipherSuite.DEFAULT).toHexKey() != v.treeHashAfter) {
                 mismatches.add("vector $idx ($kind by leaf ${v.proposalSender})")
             }
         }

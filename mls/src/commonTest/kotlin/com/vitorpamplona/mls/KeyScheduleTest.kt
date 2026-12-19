@@ -20,6 +20,7 @@
  */
 package com.vitorpamplona.mls
 
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.messages.GroupContext
 import com.vitorpamplona.mls.schedule.KeySchedule
@@ -44,7 +45,7 @@ class KeyScheduleTest {
                 confirmedTranscriptHash = ByteArray(32),
             )
 
-        val ks = KeySchedule(groupContext.toTlsBytes())
+        val ks = KeySchedule(groupContext.toTlsBytes(), suite = MlsCipherSuite.DEFAULT)
         val commitSecret = ByteArray(32)
         val initSecret = ByteArray(32)
 
@@ -75,7 +76,7 @@ class KeyScheduleTest {
                 confirmedTranscriptHash = ByteArray(32) { 0x03 },
             )
 
-        val ks = KeySchedule(groupContext.toTlsBytes())
+        val ks = KeySchedule(groupContext.toTlsBytes(), suite = MlsCipherSuite.DEFAULT)
         val commitSecret = ByteArray(32) { 0xAA.toByte() }
         val initSecret = ByteArray(32) { 0xBB.toByte() }
 
@@ -97,7 +98,7 @@ class KeyScheduleTest {
                 confirmedTranscriptHash = ByteArray(32),
             )
 
-        val ks = KeySchedule(groupContext.toTlsBytes())
+        val ks = KeySchedule(groupContext.toTlsBytes(), suite = MlsCipherSuite.DEFAULT)
         val secrets = ks.deriveEpochSecrets(ByteArray(32), ByteArray(32))
 
         // All derived secrets should be different from each other
@@ -141,8 +142,8 @@ class KeyScheduleTest {
         val commitSecret = ByteArray(32)
         val initSecret = ByteArray(32)
 
-        val secrets1 = KeySchedule(ctx1.toTlsBytes()).deriveEpochSecrets(commitSecret, initSecret)
-        val secrets2 = KeySchedule(ctx2.toTlsBytes()).deriveEpochSecrets(commitSecret, initSecret)
+        val secrets1 = KeySchedule(ctx1.toTlsBytes(), suite = MlsCipherSuite.DEFAULT).deriveEpochSecrets(commitSecret, initSecret)
+        val secrets2 = KeySchedule(ctx2.toTlsBytes(), suite = MlsCipherSuite.DEFAULT).deriveEpochSecrets(commitSecret, initSecret)
 
         assertFalse(secrets1.epochSecret.contentEquals(secrets2.epochSecret))
     }
@@ -157,7 +158,7 @@ class KeyScheduleTest {
                 confirmedTranscriptHash = ByteArray(32),
             )
 
-        val ks = KeySchedule(groupContext.toTlsBytes())
+        val ks = KeySchedule(groupContext.toTlsBytes(), suite = MlsCipherSuite.DEFAULT)
         val secrets = ks.deriveEpochSecrets(ByteArray(32), ByteArray(32))
 
         // Marmot exporter: MLS-Exporter("marmot", "group-event", 32)
@@ -167,6 +168,7 @@ class KeyScheduleTest {
                 "marmot",
                 "group-event".encodeToByteArray(),
                 32,
+                suite = MlsCipherSuite.DEFAULT,
             )
 
         assertEquals(32, marmotKey.size)
@@ -178,6 +180,7 @@ class KeyScheduleTest {
                 "marmot",
                 "group-event".encodeToByteArray(),
                 32,
+                suite = MlsCipherSuite.DEFAULT,
             )
         assertContentEquals(marmotKey, marmotKey2)
 
@@ -188,6 +191,7 @@ class KeyScheduleTest {
                 "other",
                 "group-event".encodeToByteArray(),
                 32,
+                suite = MlsCipherSuite.DEFAULT,
             )
         assertFalse(marmotKey.contentEquals(otherKey))
     }
