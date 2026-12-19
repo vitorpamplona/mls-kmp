@@ -72,6 +72,7 @@ import com.vitorpamplona.mls.tree.Lifetime
 import com.vitorpamplona.mls.tree.RatchetTree
 import com.vitorpamplona.mls.tree.TreeKem
 import com.vitorpamplona.mls.tree.TreeNode
+import kotlin.concurrent.Volatile
 
 /**
  * MLS Group state and operations (RFC 9420 Section 8, 12).
@@ -2144,7 +2145,7 @@ public class MlsGroup private constructor(
             return ProcessedMessage.AppliedCommit(Sender(SenderType.MEMBER, myLeafIndex), epoch, removedSelf = false)
         }
         ownProposalEcho(messageBytes)?.let { sent ->
-            return ProcessedMessage.StagedProposal(sent.pending.proposal, Sender(SenderType.MEMBER, myLeafIndex), Framing.proposalRef(sent.pending.authenticatedContentBytes!!, suite))
+            return ProcessedMessage.StagedProposal(sent.pending.proposal, Sender(SenderType.MEMBER, myLeafIndex), checkNotNull(sent.pending.proposalRef(suite)))
         }
         return when (mlsMsg.wireFormat) {
             WireFormat.PRIVATE_MESSAGE -> {
@@ -2156,7 +2157,7 @@ public class MlsGroup private constructor(
 
                     ContentType.PROPOSAL -> {
                         val staged = checkNotNull(pending)
-                        ProcessedMessage.StagedProposal(staged.proposal, Sender(SenderType.MEMBER, decrypted.senderLeafIndex), Framing.proposalRef(staged.authenticatedContentBytes!!, suite))
+                        ProcessedMessage.StagedProposal(staged.proposal, Sender(SenderType.MEMBER, decrypted.senderLeafIndex), checkNotNull(staged.proposalRef(suite)))
                     }
 
                     ContentType.COMMIT -> {
@@ -2174,7 +2175,7 @@ public class MlsGroup private constructor(
 
                     ContentType.PROPOSAL -> {
                         val pending = receivePublicProposal(pubMsg)
-                        ProcessedMessage.StagedProposal(pending.proposal, pubMsg.sender, Framing.proposalRef(pending.authenticatedContentBytes!!, suite))
+                        ProcessedMessage.StagedProposal(pending.proposal, pubMsg.sender, checkNotNull(pending.proposalRef(suite)))
                     }
 
                     ContentType.COMMIT -> {
@@ -2510,7 +2511,7 @@ public class MlsGroup private constructor(
      * AuthenticatedContent they came in); one we staged and never sent has
      * none, since nobody else holds it to reference.
      */
-    private fun findPendingProposal(ref: ByteArray): PendingProposal? = pendingProposals.find { it.proposalRef(suite)?.contentEquals(ref) == true }
+    private fun findPendingProposal(ref: ByteArray): PendingProposal? = pendingProposals.find { it.refUnder(suite)?.contentEquals(ref) == true }
 
     // --- Proposal Reception ---
 
@@ -2659,7 +2660,7 @@ public class MlsGroup private constructor(
         policy.authorizeProposal(view(), pending)
 
         // The same message delivered twice stages once.
-        val ref = Framing.proposalRef(authenticatedContent, suite)
+        val ref = checkNotNull(pending.refUnder(suite))
         findPendingProposal(ref)?.let { return it }
         pendingProposals.add(pending)
         return pending
@@ -4240,7 +4241,27 @@ public data class PendingProposal(
     val proposalRef: ByteArray? by lazy { authenticatedContentBytes?.let { Framing.proposalRef(it) } }
 
     /** Its RFC 9420 §5.2 ProposalRef under [suite]'s hash; null for one never sent. */
-    public fun proposalRef(suite: MlsCipherSuite): ByteArray? = if (suite === MlsCipherSuite.DEFAULT) proposalRef else authenticatedContentBytes?.let { Framing.proposalRef(it, suite) }
+    public fun proposalRef(suite: MlsCipherSuite): ByteArray? = refUnder(suite)?.copyOf()
+
+    /**
+     * [proposalRef] without the copy: hashed once per suite and kept, because the engine looks a
+     * pending proposal up by reference for every proposal a commit names. Callers must not
+     * change the array.
+     */
+    internal fun refUnder(suite: MlsCipherSuite): ByteArray? {
+        val bytes = authenticatedContentBytes ?: return null
+        cachedRef?.let { if (it.suite === suite) return it.ref }
+        return Framing.proposalRef(bytes, suite).also { cachedRef = CachedRef(suite, it) }
+    }
+
+    /** The last suite's reference; not part of the data class's equality or copies. */
+    @Volatile
+    private var cachedRef: CachedRef? = null
+
+    private class CachedRef(
+        val suite: MlsCipherSuite,
+        val ref: ByteArray,
+    )
 }
 
 public data class DecryptedMessage(
