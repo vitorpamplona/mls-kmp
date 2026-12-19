@@ -222,9 +222,9 @@ public class MlsGroup private constructor(
     private var removedFromGroup: Boolean = false
 
     /**
-     * Our signing key expanded once (ML-DSA-44 expands its seed on every signature otherwise).
-     * In memory only, never persisted: it follows [signingPrivateKey] by identity, so a rotation
-     * or a restore replaces it.
+     * Our signing key expanded once and the members' verification keys parsed once (ML-DSA-44
+     * re-does both on every signature otherwise). In memory only, never persisted: the signer
+     * follows [signingPrivateKey] by identity, so a rotation or a restore replaces it.
      */
     private val signatureKeys = SignatureKeyCache()
 
@@ -1384,7 +1384,7 @@ public class MlsGroup private constructor(
                         leafExtensions = pendingLeafAdvertisement?.second ?: previousLeaf.extensions,
                         suite = suite,
                     )
-                GroupValidation.validateLeafNode(newLeaf, LeafNodeSource.COMMIT, groupId, myLeafIndex, tree, myLeafIndex, groupContext.extensions, policy, now = null, suite = suite)
+                GroupValidation.validateLeafNode(newLeaf, LeafNodeSource.COMMIT, groupId, myLeafIndex, tree, myLeafIndex, groupContext.extensions, policy, now = null, suite = suite, signatureKeys = signatureKeys)
                 tree.setLeaf(myLeafIndex, newLeaf)
                 // Receivers hold our replacement leaf to the app-component rule;
                 // refusing here keeps us from merging a commit every peer rejects.
@@ -1612,7 +1612,7 @@ public class MlsGroup private constructor(
             val update = p.proposal as? Proposal.Update ?: continue
             val leafIndex = p.senderLeafIndex
             val previous = checkNotNull(tree.getLeaf(leafIndex))
-            GroupValidation.validateLeafNode(update.leafNode, LeafNodeSource.UPDATE, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null, suite = suite)
+            GroupValidation.validateLeafNode(update.leafNode, LeafNodeSource.UPDATE, groupId, leafIndex, tree, leafIndex, groupContext.extensions, policy, now = null, suite = suite, signatureKeys = signatureKeys)
             require(!update.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) {
                 "Update proposal reuses leaf $leafIndex's encryption key"
             }
@@ -2000,7 +2000,7 @@ public class MlsGroup private constructor(
             requireNotNull(tree.getLeaf(content.sender.leafIndex)) {
                 "Sender leaf is blank at index ${content.sender.leafIndex}"
             }
-        require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
+        require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
             "FramedContentTBS signature verification failed"
         }
         return DecryptedMessage(
@@ -2125,7 +2125,7 @@ public class MlsGroup private constructor(
 
             ContentType.PROPOSAL -> {
                 val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
-                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
+                require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
                     "FramedContentTBS signature verification failed on PrivateMessage proposal"
                 }
                 val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
@@ -2305,7 +2305,7 @@ public class MlsGroup private constructor(
                     require(index in 0 until tree.leafCount) { "Invalid sender leaf index: $index" }
                     val leaf = requireNotNull(tree.getLeaf(index)) { "Sender leaf is blank at index $index" }
                     require(signature.isNotEmpty()) { "FramedContentTBS signature missing on commit from leaf $index" }
-                    require(Framing.verify(leaf.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
+                    require(Framing.verify(signatureKeys, leaf.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
                         "Invalid FramedContentTBS signature on commit from leaf $index"
                     }
                     index
@@ -2314,7 +2314,7 @@ public class MlsGroup private constructor(
                 SenderType.NEW_MEMBER_COMMIT -> {
                     require(wireFormat == WireFormat.PUBLIC_MESSAGE) { "An external commit is a PublicMessage" }
                     val path = requireNotNull(commit.updatePath) { "An external commit MUST carry an UpdatePath" }
-                    require(Framing.verify(path.leafNode.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
+                    require(Framing.verify(signatureKeys, path.leafNode.signatureKey, wireFormat, content, preContextBytes, signature, suite)) {
                         "Invalid FramedContentTBS signature on external commit"
                     }
                     null
@@ -2388,7 +2388,7 @@ public class MlsGroup private constructor(
                 // The joiner takes the leftmost blank leaf, or extends the tree.
                 senderLeafIndex = (0 until tree.leafCount).firstOrNull { tree.getLeaf(it) == null } ?: tree.leafCount
                 joinerLeafIndex = senderLeafIndex
-                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, senderLeafIndex, tree, null, groupContext.extensions, policy, now = null, suite = suite)
+                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, senderLeafIndex, tree, null, groupContext.extensions, policy, now = null, suite = suite, signatureKeys = signatureKeys)
                 // A resync replaces a member's earlier leaf, and must be the same member.
                 applied.resyncedLeaf?.let { old -> policy.validateCredentialSuccession(old.credential, updatePath.leafNode.credential) }
                 policy.authorizeExternalCommit(view(), updatePath.leafNode, applied.resyncedLeaf)
@@ -2398,7 +2398,7 @@ public class MlsGroup private constructor(
             } else {
                 senderLeafIndex = committer
                 val previous = checkNotNull(tree.getLeaf(committer))
-                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, committer, tree, committer, groupContext.extensions, policy, now = null, suite = suite)
+                GroupValidation.validateLeafNode(updatePath.leafNode, LeafNodeSource.COMMIT, groupId, committer, tree, committer, groupContext.extensions, policy, now = null, suite = suite, signatureKeys = signatureKeys)
                 require(!updatePath.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) {
                     "UpdatePath leaf reuses the committer's encryption key"
                 }
@@ -2555,7 +2555,7 @@ public class MlsGroup private constructor(
                 val senderLeafIndex = pubMsg.sender.leafIndex
                 require(senderLeafIndex in 0 until tree.leafCount) { "Sender leaf index $senderLeafIndex out of range" }
                 val senderLeaf = requireNotNull(tree.getLeaf(senderLeafIndex)) { "Sender leaf is blank at index $senderLeafIndex" }
-                require(Framing.verify(senderLeaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, contextBytes, pubMsg.signature, suite)) {
+                require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, contextBytes, pubMsg.signature, suite)) {
                     "Invalid FramedContentTBS signature on PublicMessage proposal from leaf $senderLeafIndex"
                 }
                 val membershipTag =
@@ -2571,7 +2571,7 @@ public class MlsGroup private constructor(
                 val externalSenders = externalSenders()
                 val index = pubMsg.sender.leafIndex
                 require(index in externalSenders.indices) { "Unknown external sender $index" }
-                require(Framing.verify(externalSenders[index].signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature, suite)) {
+                require(Framing.verify(signatureKeys, externalSenders[index].signatureKey, WireFormat.PUBLIC_MESSAGE, content, null, pubMsg.signature, suite)) {
                     "Invalid FramedContentTBS signature on proposal from external sender $index"
                 }
             }
@@ -2639,7 +2639,7 @@ public class MlsGroup private constructor(
 
             is Proposal.Update -> {
                 val previous = checkNotNull(tree.getLeaf(sender.leafIndex))
-                GroupValidation.validateLeafNode(proposal.leafNode, LeafNodeSource.UPDATE, groupId, sender.leafIndex, tree, sender.leafIndex, groupContext.extensions, policy, now = null, suite = suite)
+                GroupValidation.validateLeafNode(proposal.leafNode, LeafNodeSource.UPDATE, groupId, sender.leafIndex, tree, sender.leafIndex, groupContext.extensions, policy, now = null, suite = suite, signatureKeys = signatureKeys)
                 require(!proposal.leafNode.encryptionKey.contentEquals(previous.encryptionKey)) { "Update proposal reuses the leaf's encryption key" }
                 policy.validateCredentialSuccession(previous.credential, proposal.leafNode.credential)
             }

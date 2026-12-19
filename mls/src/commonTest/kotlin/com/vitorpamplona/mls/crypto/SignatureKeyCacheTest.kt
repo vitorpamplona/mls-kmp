@@ -31,7 +31,8 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * A group's prepared signing key, its seed expanded once, signs as the plain suite functions do.
+ * A group's prepared signature keys: its signing key expanded once, and its members'
+ * verification keys parsed once, give the answers the plain suite functions give.
  */
 class SignatureKeyCacheTest {
     private val suites = listOf(MlsCipherSuite.DEFAULT, MlsCipherSuite.MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44)
@@ -63,6 +64,30 @@ class SignatureKeyCacheTest {
         // The same seed in a fresh array (a restore) is prepared again, and signs for the same key.
         val again = cache.signer(suite, a.privateKey.copyOf())
         assertTrue(suite.verifyWithLabel(a.publicKey, "GroupInfoTBS", content, again.signWithLabel("GroupInfoTBS", content)))
+    }
+
+    @Test
+    fun cachedVerifyAgreesWithTheSuite() {
+        for (suite in suites) {
+            val cache = SignatureKeyCache(capacity = 2)
+            val keys = (0 until 4).map { suite.generateSignatureKeyPair() }
+            val sigs = keys.map { suite.signWithLabel(it.privateKey, "FramedContentTBS", content) }
+            repeat(3) {
+                for ((i, kp) in keys.withIndex()) {
+                    assertTrue(cache.verifyWithLabel(suite, kp.publicKey, "FramedContentTBS", content, sigs[i]), "suite ${suite.id} key $i")
+                    assertFalse(cache.verifyWithLabel(suite, kp.publicKey, "FramedContentTBS", content, sigs[(i + 1) % keys.size]))
+                    assertFalse(cache.verifyWithLabel(suite, kp.publicKey, "LeafNodeTBS", content, sigs[i]))
+                    assertFalse(cache.verifyWithLabel(suite, kp.publicKey, "FramedContentTBS", content, sigs[i].copyOf(10)), "a short signature fails instead of throwing")
+                }
+            }
+            assertFalse(cache.verifyWithLabel(suite, keys[0].publicKey.copyOf(31), "FramedContentTBS", content, sigs[0]), "a wrong-size key fails")
+            // A caller that changes its key array afterwards does not change what the cache answers for.
+            val mutable = keys[1].publicKey.copyOf()
+            assertTrue(cache.verifyWithLabel(suite, mutable, "FramedContentTBS", content, sigs[1]))
+            mutable[5] = (mutable[5] + 1).toByte()
+            assertFalse(cache.verifyWithLabel(suite, mutable, "FramedContentTBS", content, sigs[1]))
+            assertTrue(cache.verifyWithLabel(suite, keys[1].publicKey, "FramedContentTBS", content, sigs[1]))
+        }
     }
 
     @Test

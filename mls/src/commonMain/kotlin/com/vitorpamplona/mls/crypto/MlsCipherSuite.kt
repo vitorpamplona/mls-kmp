@@ -213,6 +213,12 @@ public abstract class MlsCipherSuite internal constructor(
     /** [privateKey] made ready to sign many times: see [PreparedSigningKey]. */
     internal open fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = PreparedSigningKey(privateKey, this)
 
+    /** Whether [prepareVerificationKey] parses anything; false where verify takes the bytes as they are. */
+    internal open val preparesVerificationKeys: Boolean get() = false
+
+    /** [publicKey] parsed once for many [verifyWithLabel]s; null where nothing is parsed, or the key is malformed. */
+    internal open fun prepareVerificationKey(publicKey: ByteArray): PreparedVerificationKey? = null
+
     // --- HPKE ---
 
     public abstract fun generateHpkeKeyPair(): HpkeKeyPair
@@ -580,6 +586,24 @@ internal open class ComposedSuite(
     private fun requireSignature(): SuiteSignature = signature ?: throw UnsupportedOperationException("$name has no signature scheme")
 
     override fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = if (requireSignature() == SuiteSignature.ML_DSA_44) MlDsa44SigningKey(privateKey, this) else super.prepareSigningKey(privateKey)
+
+    override val preparesVerificationKeys: Boolean get() = signature == SuiteSignature.ML_DSA_44
+
+    override fun prepareVerificationKey(publicKey: ByteArray): PreparedVerificationKey? {
+        if (signature != SuiteSignature.ML_DSA_44 || publicKey.size != MlDsa44.PUBLIC_KEY_SIZE) return null
+        val parsed = MlDsa44.PublicKey.fromBytes(publicKey)
+        return PreparedVerificationKey { label, content, sig ->
+            if (sig.size != MlDsa44.SIGNATURE_SIZE) {
+                false
+            } else {
+                try {
+                    MlDsa44.verify(parsed, signContent(label, content), sig)
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
+        }
+    }
 
     override fun hash(data: ByteArray): ByteArray = suiteHash.digest(data)
 
