@@ -60,7 +60,6 @@ import com.vitorpamplona.mls.messages.Welcome
 import com.vitorpamplona.mls.platform.Hex
 import com.vitorpamplona.mls.platform.TimeUtils
 import com.vitorpamplona.mls.schedule.EpochSecrets
-import com.vitorpamplona.mls.schedule.KeyNonceGeneration
 import com.vitorpamplona.mls.schedule.KeySchedule
 import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.mls.schedule.SenderRatchetState
@@ -143,7 +142,6 @@ public class MlsGroup private constructor(
     private val pendingProposals: MutableList<PendingProposal> = mutableListOf(),
     /** Receiver data of the last [RETAIN_EPOCHS] epochs, oldest first. See [decryptFormerEpoch]. */
     private val retainedEpochs: ArrayDeque<RetainedEpochReceiverData> = ArrayDeque(),
-    private val sentKeys: MutableMap<Int, KeyNonceGeneration> = mutableMapOf(),
     /** Staged keys from proposeSigningKeyRotation — only promoted on successful commit */
     private var pendingSigningKey: ByteArray? = null,
     private var pendingEncryptionKey: ByteArray? = null,
@@ -479,7 +477,7 @@ public class MlsGroup private constructor(
         val interimTranscriptHash: ByteArray,
         val pendingProposals: List<PendingProposal>,
         val retainedEpochs: List<RetainedEpochReceiverData>,
-        val sentKeys: Map<Int, KeyNonceGeneration>,
+        val sentApplicationMessages: Map<String, SentApplicationMessage>,
         val pendingSigningKey: ByteArray?,
         val pendingEncryptionKey: ByteArray?,
         val pathPrivateKeys: Map<Int, ByteArray>,
@@ -503,7 +501,7 @@ public class MlsGroup private constructor(
             interimTranscriptHash = interimTranscriptHash,
             pendingProposals = pendingProposals.toList(),
             retainedEpochs = retainedEpochs.toList(),
-            sentKeys = sentKeys.toMap(),
+            sentApplicationMessages = sentApplicationMessages.toMap(),
             pendingSigningKey = pendingSigningKey,
             pendingEncryptionKey = pendingEncryptionKey,
             pathPrivateKeys = pathPrivateKeys.toMap(),
@@ -528,8 +526,9 @@ public class MlsGroup private constructor(
         pendingProposals.addAll(s.pendingProposals)
         retainedEpochs.clear()
         retainedEpochs.addAll(s.retainedEpochs)
-        sentKeys.clear()
-        sentKeys.putAll(s.sentKeys)
+        sentApplicationMessages.clear()
+        sentApplicationMessages.putAll(s.sentApplicationMessages)
+        sentApplicationBytes = s.sentApplicationMessages.values.sumOf { it.size }
         pendingSigningKey = s.pendingSigningKey
         pendingEncryptionKey = s.pendingEncryptionKey
         pathPrivateKeys.clear()
@@ -1411,7 +1410,7 @@ public class MlsGroup private constructor(
         pendingLeafAdvertisement = null
         pendingUpdateKeys.clear()
         pendingProposals.clear()
-        sentKeys.clear()
+        forgetSentApplicationMessages()
         applied.reInit?.let { reInitPending = it }
 
         return CommitResult(
@@ -1779,22 +1778,70 @@ public class MlsGroup private constructor(
         paddingLength: Int = 0,
     ): ByteArray {
         check(reInitPending == null) { "The group was reinitialized and must not be used to send (RFC 9420 §11.2)" }
-        trimSentKeys()
         val keyNonce = secretTree.nextApplicationKeyNonce(myLeafIndex)
-        sentKeys[keyNonce.generation] = keyNonce
         val content = ownContent(ContentType.APPLICATION, plaintext, authenticatedData)
         val signature = Framing.sign(signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes())
         val message = PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength)
-        return MlsMessage.fromPrivateMessage(message).toTlsBytes()
+        // RFC 9420 §9.2: a key and nonce used to encrypt are consumed and
+        // deleted at once; the echo is recognised by its bytes instead.
+        keyNonce.key.fill(0)
+        keyNonce.nonce.fill(0)
+        val messageBytes = MlsMessage.fromPrivateMessage(message).toTlsBytes()
+        rememberSentApplicationMessage(messageBytes, SentApplicationMessage(plaintext.copyOf(), authenticatedData.copyOf()))
+        return messageBytes
     }
 
-    private fun trimSentKeys() {
-        if (sentKeys.size > MAX_SENT_KEYS) {
-            sentKeys.keys
-                .sorted()
-                .take(sentKeys.size - MAX_SENT_KEYS)
-                .forEach { sentKeys.remove(it) }
+    /** An application message we sent, remembered by its message bytes so the delivery service's echo is recognised. */
+    private class SentApplicationMessage(
+        val plaintext: ByteArray,
+        val authenticatedData: ByteArray,
+    ) {
+        /** What keeping it costs, counted against [MAX_SENT_APPLICATION_BYTES]. */
+        val size: Long get() = plaintext.size.toLong() + authenticatedData.size
+    }
+
+    /**
+     * Our own application messages of this epoch, by hash, oldest first. We
+     * cannot decrypt them again: their key and nonce were deleted once used
+     * (RFC 9420 §9.2). An echo is recognised by its bytes, as our proposals'
+     * are, and gives back the plaintext we sent.
+     *
+     * Bounded by count ([MAX_SENT_APPLICATION_MESSAGES]) and by the bytes it
+     * holds ([MAX_SENT_APPLICATION_BYTES]): the oldest are forgotten first,
+     * and their echo is then refused like any other stale generation.
+     */
+    private val sentApplicationMessages = mutableMapOf<String, SentApplicationMessage>()
+
+    /** The plaintext and authenticated-data bytes [sentApplicationMessages] holds. */
+    private var sentApplicationBytes = 0L
+
+    private fun rememberSentApplicationMessage(
+        messageBytes: ByteArray,
+        sent: SentApplicationMessage,
+    ) {
+        // One message larger than the whole budget is not kept: its echo is refused.
+        if (sent.size > MAX_SENT_APPLICATION_BYTES) return
+        while (sentApplicationMessages.isNotEmpty() &&
+            (sentApplicationMessages.size >= MAX_SENT_APPLICATION_MESSAGES || sentApplicationBytes + sent.size > MAX_SENT_APPLICATION_BYTES)
+        ) {
+            val oldest = sentApplicationMessages.keys.first()
+            sentApplicationBytes -= sentApplicationMessages.remove(oldest)!!.size
         }
+        sentApplicationMessages[Hex.encode(MlsCryptoProvider.hash(messageBytes))] = sent
+        sentApplicationBytes += sent.size
+    }
+
+    private fun forgetSentApplicationMessages() {
+        sentApplicationMessages.clear()
+        sentApplicationBytes = 0L
+    }
+
+    /** What we sent in [messageBytes], forgotten once returned, if it is one of our application messages of this epoch. */
+    private fun ownApplicationEcho(messageBytes: ByteArray): SentApplicationMessage? {
+        if (sentApplicationMessages.isEmpty()) return null
+        val sent = sentApplicationMessages.remove(Hex.encode(MlsCryptoProvider.hash(messageBytes))) ?: return null
+        sentApplicationBytes -= sent.size
+        return sent
     }
 
     private fun ownContent(
@@ -1915,7 +1962,6 @@ public class MlsGroup private constructor(
         senderDataSecret: ByteArray,
         tree: RatchetTree,
         secretTree: SecretTree,
-        allowOwnSentKeys: Boolean,
     ): PrivateMessageCodec.Opened {
         val senderData = PrivateMessageCodec.openSenderData(privMsg, senderDataSecret)
         val senderLeafIndex = senderData.leafIndex
@@ -1928,9 +1974,6 @@ public class MlsGroup private constructor(
             "Sender leaf is blank at index $senderLeafIndex (not a group member)"
         }
 
-        if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex && sentKeys.containsKey(senderData.generation)) {
-            return PrivateMessageCodec.openContent(privMsg, senderData, sentKeys.remove(senderData.generation)!!)
-        }
         // Application content uses the application ratchet; proposals and
         // commits the handshake ratchet (RFC 9420 §9). The generation is used
         // up only once the AEAD accepts the message (§9.2: "(successfully)
@@ -2008,7 +2051,7 @@ public class MlsGroup private constructor(
         formerSecrets.importSkippedSecrets(retained.skippedApplicationSecrets, emptyMap())
         if (retained.nodeSecrets.isNotEmpty()) formerSecrets.importNodeSecrets(retained.nodeSecrets)
 
-        val opened = openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets, allowOwnSentKeys = false)
+        val opened = openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets)
         val decrypted = applicationFromOpened(opened, formerTree, retained.groupContext)
         retainedEpochs[index] =
             retained.copy(
@@ -2073,6 +2116,9 @@ public class MlsGroup private constructor(
         ownProposalEcho(messageBytes)?.let { sent ->
             return DecryptedMessage(myLeafIndex, ContentType.PROPOSAL, sent.pending.proposal.toTlsBytes(), epoch, sent.authenticatedData) to sent.pending
         }
+        ownApplicationEcho(messageBytes)?.let { sent ->
+            return DecryptedMessage(myLeafIndex, ContentType.APPLICATION, sent.plaintext, epoch, sent.authenticatedData) to null
+        }
 
         // Verify epoch and group ID match current state (RFC 9420 Section 6.1)
         require(privMsg.epoch == epoch) {
@@ -2082,7 +2128,7 @@ public class MlsGroup private constructor(
             "Message group ID doesn't match current group"
         }
 
-        val opened = openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree, allowOwnSentKeys = true)
+        val opened = openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree)
         val content = opened.content
         return when (content.contentType) {
             ContentType.APPLICATION -> {
@@ -2416,7 +2462,7 @@ public class MlsGroup private constructor(
             // The tree we keep shows the commit that took us out; nothing else follows.
             removedFromGroup = true
             pendingProposals.clear()
-            sentKeys.clear()
+            forgetSentApplicationMessages()
             pendingCommit = null
             return
         }
@@ -2455,7 +2501,7 @@ public class MlsGroup private constructor(
         applied.reInit?.let { reInitPending = it }
         pendingProposals.clear()
         pendingUpdateKeys.clear()
-        sentKeys.clear()
+        forgetSentApplicationMessages()
         pendingCommit = null
     }
 
@@ -3048,7 +3094,10 @@ public class MlsGroup private constructor(
     }
 
     public companion object {
-        private const val MAX_SENT_KEYS = 10_000
+        private const val MAX_SENT_APPLICATION_MESSAGES = 10_000
+
+        /** Plaintext and authenticated-data bytes kept for our own echoes: as much as one message of the default size cap. */
+        private const val MAX_SENT_APPLICATION_BYTES: Long = 16L * 1024 * 1024
         private const val MAX_SENT_PROPOSAL_MESSAGES = 256
 
         /** draft-ietf-mls-extensions-11 §6.3.1, for a SelfRemove in any other wire format. */
