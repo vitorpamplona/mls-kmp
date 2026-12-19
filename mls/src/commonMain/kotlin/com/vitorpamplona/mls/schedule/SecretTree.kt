@@ -495,6 +495,55 @@ public class SecretTree(
         nodeSecrets.putAll(secrets)
     }
 
+    /**
+     * What a decryption by [leafIndex] can change: its ratchet position, its replay sets, its
+     * skipped secrets and the unexpanded node secrets. Taken before a key is drawn for an
+     * inbound message so that, if the message then fails to open or verify, [rollback] puts the
+     * key back: a tampered copy must not burn the generation of the genuine message.
+     */
+    internal fun checkpoint(leafIndex: Int): SenderCheckpoint =
+        SenderCheckpoint(
+            leafIndex = leafIndex,
+            state = senderState[leafIndex],
+            consumed = consumedGenerations[leafIndex]?.toSet(),
+            consumedHandshake = consumedHandshakeGenerations[leafIndex]?.toSet(),
+            skipped = skippedKeys.filterKeys { it.first == leafIndex },
+            skippedHandshake = handshakeSkippedKeys.filterKeys { it.first == leafIndex },
+            nodeSecrets = nodeSecrets.toMap(),
+        )
+
+    /** Undoes every change to [checkpoint]'s sender since it was taken. */
+    internal fun rollback(checkpoint: SenderCheckpoint) {
+        val leaf = checkpoint.leafIndex
+        if (checkpoint.state == null) senderState.remove(leaf) else senderState[leaf] = checkpoint.state
+        restoreSet(consumedGenerations, leaf, checkpoint.consumed)
+        restoreSet(consumedHandshakeGenerations, leaf, checkpoint.consumedHandshake)
+        skippedKeys.keys.removeAll { it.first == leaf }
+        skippedKeys.putAll(checkpoint.skipped)
+        handshakeSkippedKeys.keys.removeAll { it.first == leaf }
+        handshakeSkippedKeys.putAll(checkpoint.skippedHandshake)
+        nodeSecrets.clear()
+        nodeSecrets.putAll(checkpoint.nodeSecrets)
+    }
+
+    private fun restoreSet(
+        sets: MutableMap<Int, MutableSet<Int>>,
+        leaf: Int,
+        saved: Set<Int>?,
+    ) {
+        if (saved == null) sets.remove(leaf) else sets[leaf] = saved.toMutableSet()
+    }
+
+    internal class SenderCheckpoint(
+        val leafIndex: Int,
+        val state: SenderRatchetState?,
+        val consumed: Set<Int>?,
+        val consumedHandshake: Set<Int>?,
+        val skipped: Map<Pair<Int, Int>, ByteArray>,
+        val skippedHandshake: Map<Pair<Int, Int>, ByteArray>,
+        val nodeSecrets: Map<Int, ByteArray>,
+    )
+
     /** Restores skipped-generation secrets, up to the usual cache bound per ratchet. */
     public fun importSkippedSecrets(
         application: Map<Pair<Int, Int>, ByteArray>,

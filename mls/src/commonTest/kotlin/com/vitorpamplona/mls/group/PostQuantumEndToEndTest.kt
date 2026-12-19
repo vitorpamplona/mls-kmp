@@ -134,13 +134,27 @@ class PostQuantumEndToEndTest {
     fun aTamperedPrivateMessageIsRefused() {
         val t = trio()
         val honest = t.alice.encrypt("hello".encodeToByteArray())
-        // The AEAD tag, then a byte of the content ciphertext, each to a reader of its own: a
-        // refused message still uses up its generation's key at the reader it reached.
-        for ((at, reader) in listOf(honest.size - 1 to t.bob, honest.size - 20 to t.carol)) {
+        // The AEAD tag, then a byte of the content ciphertext: refused, and the genuine message
+        // still opens afterwards (TamperedMessageKeepsKeyTest covers both suites).
+        for (at in listOf(honest.size - 1, honest.size - 20)) {
             val tampered = honest.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
-            assertNull(reader.decryptOrNull(tampered), "a flipped byte at $at")
-            assertEquals("next", reader.decrypt(t.alice.encrypt("next".encodeToByteArray())).content.decodeToString(), "the group goes on")
+            assertNull(t.bob.decryptOrNull(tampered), "a flipped byte at $at")
         }
+        assertEquals(
+            "hello",
+            t.bob
+                .decrypt(honest)
+                .content
+                .decodeToString(),
+        )
+        assertEquals(
+            "next",
+            t.bob
+                .decrypt(t.alice.encrypt("next".encodeToByteArray()))
+                .content
+                .decodeToString(),
+            "the group goes on",
+        )
     }
 
     @Test

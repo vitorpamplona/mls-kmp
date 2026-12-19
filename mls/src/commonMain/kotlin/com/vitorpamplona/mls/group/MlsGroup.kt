@@ -2014,13 +2014,14 @@ public class MlsGroup private constructor(
      * PrivateMessage against the given epoch material (RFC 9420 §6.3).
      * Shared by [decrypt] (current epoch) and [decryptFormerEpoch].
      */
-    private fun openPrivateMessage(
+    private inline fun <T> openPrivateMessage(
         privMsg: PrivateMessage,
         senderDataSecret: ByteArray,
         tree: RatchetTree,
         secretTree: SecretTree,
         allowOwnSentKeys: Boolean,
-    ): PrivateMessageCodec.Opened {
+        then: (PrivateMessageCodec.Opened) -> T,
+    ): T {
         val senderData = PrivateMessageCodec.openSenderData(privMsg, senderDataSecret, suite)
         val senderLeafIndex = senderData.leafIndex
 
@@ -2033,17 +2034,30 @@ public class MlsGroup private constructor(
         }
 
         // Application content uses the application ratchet; proposals and
-        // commits the handshake ratchet (RFC 9420 §9).
-        val keyNonce =
-            if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex && sentKeys.containsKey(senderData.generation)) {
-                sentKeys.remove(senderData.generation)!!
+        // commits the handshake ratchet (RFC 9420 §9). The key is drawn
+        // provisionally: if the message then fails to open, or [then] refuses
+        // it (a bad signature, an invalid proposal or commit), the ratchet is
+        // put back, so a copy tampered with in transit, or a forgery by
+        // another member, can't burn the generation of the genuine message.
+        val checkpoint = secretTree.checkpoint(senderLeafIndex)
+        val ownSent =
+            if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex) {
+                sentKeys.remove(senderData.generation)
             } else {
-                when (privMsg.contentType) {
+                null
+            }
+        try {
+            val keyNonce =
+                ownSent ?: when (privMsg.contentType) {
                     ContentType.APPLICATION -> secretTree.applicationKeyNonceForGeneration(senderLeafIndex, senderData.generation)
                     ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.handshakeKeyNonceForGeneration(senderLeafIndex, senderData.generation)
                 }
-            }
-        return PrivateMessageCodec.openContent(privMsg, senderData, keyNonce, suite)
+            return then(PrivateMessageCodec.openContent(privMsg, senderData, keyNonce, suite))
+        } catch (t: Throwable) {
+            secretTree.rollback(checkpoint)
+            if (ownSent != null) sentKeys[senderData.generation] = ownSent
+            throw t
+        }
     }
 
     /** Signature-checks an opened APPLICATION PrivateMessage against the given tree/context. */
@@ -2099,8 +2113,10 @@ public class MlsGroup private constructor(
         formerSecrets.importSkippedSecrets(retained.skippedApplicationSecrets, emptyMap())
         if (retained.nodeSecrets.isNotEmpty()) formerSecrets.importNodeSecrets(retained.nodeSecrets)
 
-        val opened = openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets, allowOwnSentKeys = false)
-        val decrypted = applicationFromOpened(opened, formerTree, retained.groupContext)
+        val decrypted =
+            openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets, allowOwnSentKeys = false) { opened ->
+                applicationFromOpened(opened, formerTree, retained.groupContext)
+            }
         retainedEpochs[index] =
             retained.copy(
                 senderRatchetStates = formerSecrets.exportSenderStates(),
@@ -2173,25 +2189,26 @@ public class MlsGroup private constructor(
             "Message group ID doesn't match current group"
         }
 
-        val opened = openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree, allowOwnSentKeys = true)
-        val content = opened.content
-        return when (content.contentType) {
-            ContentType.APPLICATION -> {
-                applicationFromOpened(opened, tree, groupContext) to null
-            }
-
-            ContentType.PROPOSAL -> {
-                val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
-                require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
-                    "FramedContentTBS signature verification failed on PrivateMessage proposal"
+        return openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree, allowOwnSentKeys = true) { opened ->
+            val content = opened.content
+            when (content.contentType) {
+                ContentType.APPLICATION -> {
+                    applicationFromOpened(opened, tree, groupContext) to null
                 }
-                val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
-                DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to pending
-            }
 
-            ContentType.COMMIT -> {
-                atomically { applyCommit(content, WireFormat.PRIVATE_MESSAGE, opened.signature, requireNotNull(opened.confirmationTag)) }
-                DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to null
+                ContentType.PROPOSAL -> {
+                    val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
+                    require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
+                        "FramedContentTBS signature verification failed on PrivateMessage proposal"
+                    }
+                    val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
+                    DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to pending
+                }
+
+                ContentType.COMMIT -> {
+                    atomically { applyCommit(content, WireFormat.PRIVATE_MESSAGE, opened.signature, requireNotNull(opened.confirmationTag)) }
+                    DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to null
+                }
             }
         }
     }
