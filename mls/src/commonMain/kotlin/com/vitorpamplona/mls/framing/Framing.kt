@@ -130,7 +130,10 @@ public object Framing {
         return writer.toByteArray()
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("sign(signingKey, wireFormat, content, groupContext, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun sign(
         signingKey: ByteArray,
         wireFormat: WireFormat,
@@ -143,10 +146,13 @@ public object Framing {
         wireFormat: WireFormat,
         content: FramedContent,
         groupContext: ByteArray?,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray = suite.signWithLabel(signingKey, "FramedContentTBS", tbs(wireFormat, content, groupContext))
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("verify(verificationKey, wireFormat, content, groupContext, signature, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun verify(
         verificationKey: ByteArray,
         wireFormat: WireFormat,
@@ -161,7 +167,7 @@ public object Framing {
         content: FramedContent,
         groupContext: ByteArray?,
         signature: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): Boolean = suite.verifyWithLabel(verificationKey, "FramedContentTBS", tbs(wireFormat, content, groupContext), signature)
 
     /** FramedContentAuthData: the signature, plus the confirmation tag for a commit. */
@@ -191,16 +197,22 @@ public object Framing {
         return writer.toByteArray()
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("proposalRef(authenticatedContent, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun proposalRef(authenticatedContent: ByteArray): ByteArray = proposalRef(authenticatedContent, MlsCipherSuite.DEFAULT)
 
     /** RFC 9420 §5.2 ProposalRef = RefHash("MLS 1.0 Proposal Reference", AuthenticatedContent). */
     public fun proposalRef(
         authenticatedContent: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray = suite.refHash(PROPOSAL_REF_LABEL, authenticatedContent)
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("membershipTag(membershipKey, content, groupContext, signature, confirmationTag, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun membershipTag(
         membershipKey: ByteArray,
         content: FramedContent,
@@ -216,7 +228,7 @@ public object Framing {
         groupContext: ByteArray,
         signature: ByteArray,
         confirmationTag: ByteArray?,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray {
         val writer = TlsWriter()
         writer.putBytes(tbs(WireFormat.PUBLIC_MESSAGE, content, groupContext))
@@ -283,7 +295,10 @@ public object PrivateMessageCodec {
         public val confirmationTag: ByteArray?,
     )
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("seal(content, signature, confirmationTag, keyNonce, senderDataSecret, paddingLength, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun seal(
         content: FramedContent,
         signature: ByteArray,
@@ -306,7 +321,7 @@ public object PrivateMessageCodec {
         keyNonce: KeyNonceGeneration,
         senderDataSecret: ByteArray,
         paddingLength: Int = 0,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): PrivateMessage {
         require(content.sender.senderType == SenderType.MEMBER) { "only a member can send a PrivateMessage" }
         require(paddingLength >= 0) { "padding length must not be negative" }
@@ -352,7 +367,10 @@ public object PrivateMessageCodec {
         )
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("openSenderData(message, senderDataSecret, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun openSenderData(
         message: PrivateMessage,
         senderDataSecret: ByteArray,
@@ -361,7 +379,7 @@ public object PrivateMessageCodec {
     public fun openSenderData(
         message: PrivateMessage,
         senderDataSecret: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): SenderData {
         val (sdKey, sdNonce) = senderDataKeyNonce(senderDataSecret, message.ciphertext, suite)
         val plain =
@@ -379,7 +397,10 @@ public object PrivateMessageCodec {
         return SenderData(leafIndex, generation, reuseGuard)
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("openContent(message, senderData, keyNonce, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun openContent(
         message: PrivateMessage,
         senderData: SenderData,
@@ -390,7 +411,7 @@ public object PrivateMessageCodec {
         message: PrivateMessage,
         senderData: SenderData,
         keyNonce: KeyNonceGeneration,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): Opened {
         val plain =
             suite.aeadDecrypt(

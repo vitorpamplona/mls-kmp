@@ -1358,7 +1358,7 @@ public class MlsGroup private constructor(
         val updatePath: UpdatePath? =
             if (needsPath) {
                 val previousLeaf = checkNotNull(tree.getLeaf(myLeafIndex)) { "Our leaf is blank" }
-                val gen = TreeKem.generate(tree, myLeafIndex, suite)
+                val gen = TreeKem.generate(tree, myLeafIndex, suite = suite)
                 val leafParentHash = TreeKem.mergePathKeys(tree, myLeafIndex, gen.nodeKeys.map { it.second }, suite)
 
                 // RFC 9420 §7.5: the UpdatePath leaf REPLACES ours. It is the
@@ -1516,7 +1516,7 @@ public class MlsGroup private constructor(
                     (p.proposal is Proposal.Add && !GroupValidation.lifetimeCovers(p.proposal.keyPackage.leafNode, now)) ||
                     // Someone else's proposal goes in by reference, which needs
                     // the AuthenticatedContent it arrived in.
-                    (!p.isFrom(myLeafIndex) && p.proposalRef == null)
+                    (!p.isFrom(myLeafIndex) && p.authenticatedContentBytes == null)
             }
 
         val removed = mutableSetOf<Int>()
@@ -3289,12 +3289,16 @@ public class MlsGroup private constructor(
          * it.
          */
         @InternalMlsApi
-        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("verifyTreeParentHashesForJoin(tree, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
         public fun verifyTreeParentHashesForJoin(tree: RatchetTree): String? = verifyTreeParentHashesForJoin(tree, MlsCipherSuite.DEFAULT)
 
+        @InternalMlsApi
         public fun verifyTreeParentHashesForJoin(
             tree: RatchetTree,
-            suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+            suite: MlsCipherSuite,
         ): String? {
             if (tree.leafCount == 0) return null
             for (parentIdx in tree.parentNodeIndices()) {
@@ -3729,8 +3733,12 @@ public class MlsGroup private constructor(
         ): KeyPackageBundle {
             val suite = cipherSuite
             if (leafSignatureKeyPair != null) {
-                require(leafSignatureKeyPair.publicKey.size == suite.signaturePublicKeyLength) {
-                    "Leaf signature key of ${leafSignatureKeyPair.publicKey.size} bytes does not match ciphersuite ${suite.name}"
+                require(leafSignatureKeyPair.publicKey.size == suite.signaturePublicKeyLength && leafSignatureKeyPair.privateKey.size == suite.signaturePrivateKeyLength) {
+                    "Leaf signature key pair of ${leafSignatureKeyPair.publicKey.size}/${leafSignatureKeyPair.privateKey.size} bytes does not match ciphersuite ${suite.name}"
+                }
+                // A private key that is not the public key's half would sign a leaf no one can verify.
+                require(suite.signaturePublicKey(leafSignatureKeyPair.privateKey).contentEquals(leafSignatureKeyPair.publicKey)) {
+                    "Leaf signature private key does not match its public key"
                 }
             }
             val initKp = suite.generateHpkeKeyPair()
@@ -4099,7 +4107,7 @@ public class MlsGroup private constructor(
         check(tree.addLeaf(placeholder) == leafIndex)
         myLeafIndex = leafIndex
 
-        val generated = TreeKem.generate(tree, leafIndex, suite)
+        val generated = TreeKem.generate(tree, leafIndex, suite = suite)
         val leafParentHash = TreeKem.mergePathKeys(tree, leafIndex, generated.nodeKeys.map { it.second }, suite)
         val leaf =
             buildLeafNode(
@@ -4255,9 +4263,11 @@ public data class PendingProposal(
     public fun isFrom(leafIndex: Int): Boolean = senderType == SenderType.MEMBER && senderLeafIndex == leafIndex
 
     /** Its RFC 9420 §5.2 ProposalRef under ciphersuite `0x0001`, hashed once; null for one never sent. */
-    val proposalRef: ByteArray? by lazy { authenticatedContentBytes?.let { Framing.proposalRef(it) } }
+    @Deprecated("The 0x0001 reference, whatever the group's suite.", ReplaceWith("proposalRef(suite)"))
+    val proposalRef: ByteArray? by lazy { authenticatedContentBytes?.let { Framing.proposalRef(it, MlsCipherSuite.DEFAULT) } }
 
     /** Its RFC 9420 §5.2 ProposalRef under [suite]'s hash; null for one never sent. */
+    @Suppress("DEPRECATION")
     public fun proposalRef(suite: MlsCipherSuite): ByteArray? = if (suite === MlsCipherSuite.DEFAULT) proposalRef else authenticatedContentBytes?.let { Framing.proposalRef(it, suite) }
 }
 

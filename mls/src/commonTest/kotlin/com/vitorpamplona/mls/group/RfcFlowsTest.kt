@@ -23,6 +23,7 @@ package com.vitorpamplona.mls.group
 import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
@@ -255,7 +256,7 @@ class RfcFlowsTest {
         }
 
         val content = FramedContent(t.alice.groupId, t.alice.epoch, Sender(SenderType.EXTERNAL, 0), ByteArray(0), ContentType.PROPOSAL, Proposal.Remove(t.carol.leafIndex).toTlsBytes())
-        val signature = Framing.sign(service.privateKey, WireFormat.PUBLIC_MESSAGE, content, null)
+        val signature = Framing.sign(service.privateKey, WireFormat.PUBLIC_MESSAGE, content, null, suite = MlsCipherSuite.DEFAULT)
         val message = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, null)).toTlsBytes()
         val staged = assertIs<ProcessedMessage.StagedProposal>(t.alice.processMessage(message))
         assertEquals(SenderType.EXTERNAL, staged.sender.senderType)
@@ -276,7 +277,7 @@ class RfcFlowsTest {
         val t = trio()
         val dave = keyPackage("dave")
         val content = FramedContent(t.alice.groupId, t.alice.epoch, Sender(SenderType.NEW_MEMBER_PROPOSAL), ByteArray(0), ContentType.PROPOSAL, Proposal.Add(dave.keyPackage).toTlsBytes())
-        val signature = Framing.sign(dave.signaturePrivateKey, WireFormat.PUBLIC_MESSAGE, content, null)
+        val signature = Framing.sign(dave.signaturePrivateKey, WireFormat.PUBLIC_MESSAGE, content, null, suite = MlsCipherSuite.DEFAULT)
         val message = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, null)).toTlsBytes()
         for (g in listOf(t.alice, t.bob, t.carol)) g.processMessage(message)
         val commit = t.alice.commit()
@@ -458,7 +459,7 @@ class RfcFlowsTest {
         // function of the (non-secret) GroupContext.
         val alice = MlsGroup.create("alice".encodeToByteArray())
         val zero = ByteArray(MlsCryptoProvider.HASH_OUTPUT_LENGTH)
-        val fromContext = KeySchedule(alice.groupInfo().groupContext.toTlsBytes()).deriveEpochSecrets(zero, zero)
+        val fromContext = KeySchedule(alice.groupInfo().groupContext.toTlsBytes(), suite = MlsCipherSuite.DEFAULT).deriveEpochSecrets(zero, zero)
         assertFalse(fromContext.epochSecret.contentEquals(alice.saveState().epochSecrets.epochSecret))
     }
 

@@ -23,6 +23,7 @@
 package com.vitorpamplona.mls.interopclient
 
 import com.google.protobuf.ByteString
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.mls.InternalMlsApi
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
@@ -282,7 +283,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
             val suite = suiteOf(groupInfoOf(info).groupContext.cipherSuite)
             val psks =
                 request.psksList.map {
-                    PreSharedKeyId.External(it.pskId.toByteArray(), suite.randomBytes(suite.hashLength)) to it.pskSecret.toByteArray()
+                    PreSharedKeyId.External(it.pskId.toByteArray(), RandomInstance.bytes(suite.hashLength)) to it.pskSecret.toByteArray()
                 }
             val joined = MlsGroup.externalJoin(info, identity, policy = policy(request.encryptHandshake), ratchetTree = tree, resyncLeafIndex = resync, psks = psks)
             for (p in request.psksList) joined.group.registerPsk(p.pskId.toByteArray(), p.pskSecret.toByteArray())
@@ -707,7 +708,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
 
                     "externalPSK" -> {
                         Proposal.Psk(
-                            PreSharedKeyId.External(d.pskId.toByteArray(), suiteOf(ctx.cipherSuite).let { it.randomBytes(it.hashLength) }),
+                            PreSharedKeyId.External(d.pskId.toByteArray(), RandomInstance.bytes(suiteOf(ctx.cipherSuite).hashLength)),
                         )
                     }
 
@@ -717,7 +718,7 @@ public class MlsClientService : MLSClientGrpc.MLSClientImplBase() {
                                 PreSharedKeyId.USAGE_APPLICATION,
                                 ctx.groupId,
                                 d.epochId,
-                                suiteOf(ctx.cipherSuite).let { it.randomBytes(it.hashLength) },
+                                RandomInstance.bytes(suiteOf(ctx.cipherSuite).hashLength),
                             ),
                         )
                     }

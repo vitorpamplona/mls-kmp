@@ -24,6 +24,7 @@ import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.hexToByteArray
 import com.vitorpamplona.mls.messages.GroupContext
 import com.vitorpamplona.mls.messages.UpdatePath
@@ -78,7 +79,7 @@ class TreeKemInteropTest {
 
     /** Private keys a vector leaf holds: its leaf key plus every parent it has a path secret for. */
     private fun keysOf(leaf: TreeKemLeafPrivate): Map<Int, ByteArray> =
-        leaf.pathSecrets.associate { it.node to TreeKem.nodeKeyPair(it.pathSecret.hexToByteArray()).first } +
+        leaf.pathSecrets.associate { it.node to TreeKem.nodeKeyPair(it.pathSecret.hexToByteArray(), suite = MlsCipherSuite.DEFAULT).first } +
             (BinaryTree.leafToNode(leaf.index) to leaf.encryptionPriv.hexToByteArray())
 
     private fun context(
@@ -106,21 +107,21 @@ class TreeKemInteropTest {
                 val tree = RatchetTree.decodeTls(TlsReader(v.ratchetTree.hexToByteArray()))
                 val path = UpdatePath.decodeTls(TlsReader(u.updatePath.hexToByteArray()))
                 tree.setLeaf(u.sender, path.leafNode)
-                val leafParentHash = TreeKem.mergePathKeys(tree, u.sender, path.nodes.map { it.encryptionKey })
+                val leafParentHash = TreeKem.mergePathKeys(tree, u.sender, path.nodes.map { it.encryptionKey }, suite = MlsCipherSuite.DEFAULT)
                 assertEquals(path.leafNode.parentHash?.toHexKey(), leafParentHash.toHexKey(), "vector $idx path $pathIdx: leaf parent_hash")
-                assertEquals(u.treeHashAfter, tree.treeHash().toHexKey(), "vector $idx path $pathIdx: tree_hash_after")
+                assertEquals(u.treeHashAfter, tree.treeHash(MlsCipherSuite.DEFAULT).toHexKey(), "vector $idx path $pathIdx: tree_hash_after")
 
-                val ctx = context(v, tree.treeHash())
+                val ctx = context(v, tree.treeHash(MlsCipherSuite.DEFAULT))
                 for (leaf in v.leavesPrivate) {
                     if (leaf.index == u.sender) continue
                     val keys = keysOf(leaf)
-                    val result = TreeKem.decryptPathSecrets(tree, u.sender, leaf.index, path, emptySet(), ctx) { keys[it] }
+                    val result = TreeKem.decryptPathSecrets(tree, u.sender, leaf.index, path, emptySet(), ctx, suite = MlsCipherSuite.DEFAULT) { keys[it] }
                     assertEquals(u.commitSecret, result.commitSecret.toHexKey(), "vector $idx path $pathIdx leaf ${leaf.index}: commit_secret")
                     val expected = u.pathSecrets[leaf.index]
                     if (expected != null) {
                         val lowest = result.nodePrivateKeys.keys.minByOrNull { BinaryTree.level(it) }!!
                         assertEquals(
-                            TreeKem.nodeKeyPair(expected.hexToByteArray()).first.toHexKey(),
+                            TreeKem.nodeKeyPair(expected.hexToByteArray(), suite = MlsCipherSuite.DEFAULT).first.toHexKey(),
                             result.nodePrivateKeys.getValue(lowest).toHexKey(),
                             "vector $idx path $pathIdx leaf ${leaf.index}: path_secret",
                         )
@@ -142,15 +143,15 @@ class TreeKemInteropTest {
         for ((idx, v) in vectors.withIndex()) {
             for (sender in v.leavesPrivate) {
                 val tree = RatchetTree.decodeTls(TlsReader(v.ratchetTree.hexToByteArray()))
-                val generated = TreeKem.generate(tree, sender.index)
-                TreeKem.mergePathKeys(tree, sender.index, generated.nodeKeys.map { it.second })
-                val ctx = context(v, tree.treeHash())
-                val nodes = TreeKem.encryptPathSecrets(tree, sender.index, generated, emptySet(), ctx)
+                val generated = TreeKem.generate(tree, sender.index, suite = MlsCipherSuite.DEFAULT)
+                TreeKem.mergePathKeys(tree, sender.index, generated.nodeKeys.map { it.second }, suite = MlsCipherSuite.DEFAULT)
+                val ctx = context(v, tree.treeHash(MlsCipherSuite.DEFAULT))
+                val nodes = TreeKem.encryptPathSecrets(tree, sender.index, generated, emptySet(), ctx, suite = MlsCipherSuite.DEFAULT)
                 val path = UpdatePath(tree.getLeaf(sender.index)!!, nodes)
                 for (receiver in v.leavesPrivate) {
                     if (receiver.index == sender.index) continue
                     val keys = keysOf(receiver)
-                    val result = TreeKem.decryptPathSecrets(tree, sender.index, receiver.index, path, emptySet(), ctx) { keys[it] }
+                    val result = TreeKem.decryptPathSecrets(tree, sender.index, receiver.index, path, emptySet(), ctx, suite = MlsCipherSuite.DEFAULT) { keys[it] }
                     assertEquals(
                         generated.commitSecret.toHexKey(),
                         result.commitSecret.toHexKey(),

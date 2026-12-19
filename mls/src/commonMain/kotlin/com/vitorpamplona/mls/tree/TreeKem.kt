@@ -64,24 +64,30 @@ public object TreeKem {
         public val commitSecret: ByteArray,
     )
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("nodeKeyPair(pathSecret, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun nodeKeyPair(pathSecret: ByteArray): Pair<ByteArray, ByteArray> = nodeKeyPair(pathSecret, MlsCipherSuite.DEFAULT)
 
     public fun nodeKeyPair(
         pathSecret: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): Pair<ByteArray, ByteArray> {
         val nodeSecret = suite.deriveSecret(pathSecret, "node")
         val kp = suite.deriveHpkeKeyPair(nodeSecret).also { nodeSecret.fill(0) }
         return kp.privateKey to kp.publicKey
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("nextPathSecret(pathSecret, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun nextPathSecret(pathSecret: ByteArray): ByteArray = nextPathSecret(pathSecret, MlsCipherSuite.DEFAULT)
 
     public fun nextPathSecret(
         pathSecret: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray = suite.deriveSecret(pathSecret, "path")
 
     /** The child of [parentNode] that does NOT contain [leafIndex]: the copath node at that level. */
@@ -99,16 +105,20 @@ public object TreeKem {
         return nodeIndex in (subtreeRoot - span)..(subtreeRoot + span)
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("generate(tree, senderLeafIndex, firstPathSecret, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun generate(
         tree: RatchetTree,
         senderLeafIndex: Int,
         firstPathSecret: ByteArray = MlsCipherSuite.DEFAULT.randomBytes(MlsCipherSuite.DEFAULT.hashLength),
-    ): GeneratedPath = generate(tree, senderLeafIndex, MlsCipherSuite.DEFAULT, firstPathSecret)
+    ): GeneratedPath = generate(tree, senderLeafIndex, firstPathSecret, MlsCipherSuite.DEFAULT)
 
     /**
      * Derive the path secrets and node keys for [senderLeafIndex]'s filtered
-     * direct path from a random `path_secret[0]` (RFC 9420 §7.4).
+     * direct path from `path_secret[0]` (RFC 9420 §7.4): [firstPathSecret],
+     * or `Nh` random bytes when null.
      *
      * With an empty filtered path (the sender is alone) the commit secret is
      * the starting secret itself, which is what openmls derives.
@@ -116,21 +126,25 @@ public object TreeKem {
     public fun generate(
         tree: RatchetTree,
         senderLeafIndex: Int,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
-        firstPathSecret: ByteArray = suite.randomBytes(suite.hashLength),
+        firstPathSecret: ByteArray? = null,
+        suite: MlsCipherSuite,
     ): GeneratedPath {
+        val first = firstPathSecret ?: suite.randomBytes(suite.hashLength)
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         val secrets = mutableListOf<ByteArray>()
-        var secret = firstPathSecret
+        var secret = first
         for (i in filtered.indices) {
             if (i > 0) secret = nextPathSecret(secret, suite)
             secrets.add(secret)
         }
-        val commitSecret = if (secrets.isEmpty()) firstPathSecret else nextPathSecret(secrets.last(), suite)
+        val commitSecret = if (secrets.isEmpty()) first else nextPathSecret(secrets.last(), suite)
         return GeneratedPath(filtered, secrets, secrets.map { nodeKeyPair(it, suite) }, commitSecret)
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("mergePathKeys(tree, senderLeafIndex, publicKeys, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun mergePathKeys(
         tree: RatchetTree,
         senderLeafIndex: Int,
@@ -151,7 +165,7 @@ public object TreeKem {
         tree: RatchetTree,
         senderLeafIndex: Int,
         publicKeys: List<ByteArray>,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         require(publicKeys.size == filtered.size) {
@@ -217,7 +231,10 @@ public object TreeKem {
         }
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("encryptPathSecrets(tree, senderLeafIndex, generated, excludedLeaves, groupContext, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun encryptPathSecrets(
         tree: RatchetTree,
         senderLeafIndex: Int,
@@ -233,7 +250,7 @@ public object TreeKem {
         generated: GeneratedPath,
         excludedLeaves: Set<Int>,
         groupContext: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): List<UpdatePathNode> {
         val resolutions = copathResolutions(tree, senderLeafIndex, excludedLeaves)
         return generated.filteredPath.indices.map { i ->
@@ -256,7 +273,10 @@ public object TreeKem {
             is TreeNode.Parent -> node.parentNode.encryptionKey
         }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("decryptPathSecrets(tree, senderLeafIndex, myLeafIndex, updatePath, excludedLeaves, groupContext, MlsCipherSuite.DEFAULT, privateKeyFor)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun decryptPathSecrets(
         tree: RatchetTree,
         senderLeafIndex: Int,
@@ -284,7 +304,7 @@ public object TreeKem {
         updatePath: UpdatePath,
         excludedLeaves: Set<Int>,
         groupContext: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
         privateKeyFor: (Int) -> ByteArray?,
     ): DecryptedPath {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
@@ -334,7 +354,10 @@ public object TreeKem {
         }
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("keysFromWelcomePathSecret(tree, senderLeafIndex, myLeafIndex, pathSecret, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun keysFromWelcomePathSecret(
         tree: RatchetTree,
         senderLeafIndex: Int,
@@ -353,7 +376,7 @@ public object TreeKem {
         senderLeafIndex: Int,
         myLeafIndex: Int,
         pathSecret: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): Map<Int, ByteArray> {
         val (filtered, _) = tree.filteredDirectPath(senderLeafIndex)
         val myNode = BinaryTree.leafToNode(myLeafIndex)
@@ -374,7 +397,10 @@ public object TreeKem {
         return keys
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("holdsKeyFor(tree, nodeIndex, privateKey, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun holdsKeyFor(
         tree: RatchetTree,
         nodeIndex: Int,
@@ -386,7 +412,7 @@ public object TreeKem {
         tree: RatchetTree,
         nodeIndex: Int,
         privateKey: ByteArray,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): Boolean {
         val pub = (tree.getNode(nodeIndex) as? TreeNode.Parent)?.parentNode?.encryptionKey ?: return false
         if (privateKey.size != suite.kemPrivateKeyLength) return false

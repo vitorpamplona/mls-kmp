@@ -25,6 +25,7 @@ kotlin {
         freeCompilerArgs.add("-Xexpect-actual-classes")
         // The engine and its own tests use the members it exposes to binding tests.
         optIn.add("com.vitorpamplona.mls.InternalMlsApi")
+        optIn.add("com.vitorpamplona.mls.DelicateMlsApi")
     }
 
     // JVM 17, not 21: Quartz (the main consumer) targets 17 and Android still needs it.

@@ -20,6 +20,7 @@
  */
 package com.vitorpamplona.mls.schedule
 
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -36,7 +37,7 @@ class SecretTreeNodeSecretsTest {
     @Test
     fun derivingALeafKeepsTheSiblingsAndDropsThePath() {
         // 4 leaves: leaf nodes 0, 2, 4, 6; parents 1 and 5; root 3
-        val tree = SecretTree(encryptionSecret, leafCount = 4)
+        val tree = SecretTree(encryptionSecret, leafCount = 4, suite = MlsCipherSuite.DEFAULT)
         assertEquals(setOf(3), tree.exportNodeSecrets().keys)
 
         key(tree, 0)
@@ -48,12 +49,12 @@ class SecretTreeNodeSecretsTest {
 
     @Test
     fun aTreeWithoutItsRootDerivesTheSameKeys() {
-        val reference = SecretTree(encryptionSecret, leafCount = 4)
-        val source = SecretTree(encryptionSecret, leafCount = 4)
+        val reference = SecretTree(encryptionSecret, leafCount = 4, suite = MlsCipherSuite.DEFAULT)
+        val source = SecretTree(encryptionSecret, leafCount = 4, suite = MlsCipherSuite.DEFAULT)
         key(source, 0)
 
         // what another implementation hands over once leaf 0 has sent: no root
-        val imported = SecretTree(ByteArray(0), leafCount = 4)
+        val imported = SecretTree(ByteArray(0), leafCount = 4, suite = MlsCipherSuite.DEFAULT)
         imported.importNodeSecrets(source.exportNodeSecrets())
 
         for (leaf in 1..3) assertContentEquals(key(reference, leaf), key(imported, leaf))
@@ -61,20 +62,20 @@ class SecretTreeNodeSecretsTest {
 
     @Test
     fun nonPowerOfTwoTreesDeriveTheSameKeys() {
-        val reference = SecretTree(encryptionSecret, leafCount = 5)
-        val source = SecretTree(encryptionSecret, leafCount = 5)
+        val reference = SecretTree(encryptionSecret, leafCount = 5, suite = MlsCipherSuite.DEFAULT)
+        val source = SecretTree(encryptionSecret, leafCount = 5, suite = MlsCipherSuite.DEFAULT)
         key(source, 4)
 
-        val imported = SecretTree(ByteArray(0), leafCount = 5)
+        val imported = SecretTree(ByteArray(0), leafCount = 5, suite = MlsCipherSuite.DEFAULT)
         imported.importNodeSecrets(source.exportNodeSecrets())
         for (leaf in 0..3) assertContentEquals(key(reference, leaf), key(imported, leaf))
     }
 
     @Test
     fun aLeafWithNoKnownAncestorFails() {
-        val source = SecretTree(encryptionSecret, leafCount = 4)
+        val source = SecretTree(encryptionSecret, leafCount = 4, suite = MlsCipherSuite.DEFAULT)
         key(source, 0)
-        val imported = SecretTree(ByteArray(0), leafCount = 4)
+        val imported = SecretTree(ByteArray(0), leafCount = 4, suite = MlsCipherSuite.DEFAULT)
         imported.importNodeSecrets(source.exportNodeSecrets().filterKeys { it != 5 })
 
         assertFailsWith<IllegalArgumentException> { key(imported, 2) }

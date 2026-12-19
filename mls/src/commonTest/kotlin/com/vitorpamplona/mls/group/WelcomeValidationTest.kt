@@ -22,6 +22,7 @@ package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.WireFormat
@@ -66,7 +67,7 @@ class WelcomeValidationTest {
         val mine = w.secrets.single()
         val gsBytes = MlsCryptoProvider.decryptWithLabel(joiner.initPrivateKey, "Welcome", w.encryptedGroupInfo, mine.encryptedGroupSecrets.kemOutput, mine.encryptedGroupSecrets.ciphertext)
         val secrets = GroupSecrets.decodeTls(TlsReader(gsBytes))
-        val welcomeSecret = MlsCryptoProvider.deriveSecret(MlsCryptoProvider.hkdfExtract(secrets.joinerSecret, KeySchedule.pskSecret(secrets.psks.map { it to psk!! })), "welcome")
+        val welcomeSecret = MlsCryptoProvider.deriveSecret(MlsCryptoProvider.hkdfExtract(secrets.joinerSecret, KeySchedule.pskSecret(secrets.psks.map { it to psk!! }, suite = MlsCipherSuite.DEFAULT)), "welcome")
         val key = MlsCryptoProvider.expandWithLabel(welcomeSecret, "key", ByteArray(0), MlsCryptoProvider.AEAD_KEY_LENGTH)
         val nonce = MlsCryptoProvider.expandWithLabel(welcomeSecret, "nonce", ByteArray(0), MlsCryptoProvider.AEAD_NONCE_LENGTH)
         val edited = edit(GroupInfo.decodeTls(TlsReader(MlsCryptoProvider.aeadDecrypt(key, nonce, ByteArray(0), w.encryptedGroupInfo))))

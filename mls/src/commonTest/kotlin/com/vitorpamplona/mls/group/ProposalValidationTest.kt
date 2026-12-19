@@ -20,6 +20,7 @@
  */
 package com.vitorpamplona.mls.group
 
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
@@ -71,9 +72,9 @@ class ProposalValidationTest {
         val ctx = state.groupContext.toTlsBytes()
         val body = Commit(proposals.map { ProposalOrRef.Inline(it) }, path).toTlsBytes()
         val content = FramedContent(sender.groupId, sender.epoch, Sender(SenderType.MEMBER, sender.leafIndex), ByteArray(0), ContentType.COMMIT, body)
-        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx)
+        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx, suite = MlsCipherSuite.DEFAULT)
         val tag = ByteArray(32)
-        val membershipTag = Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, tag)
+        val membershipTag = Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, tag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, tag, membershipTag)).toTlsBytes()
     }
 

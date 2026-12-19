@@ -298,7 +298,7 @@ class OtherSuitesInteropTest {
 
             for (sender in v.leavesPrivate) {
                 val tree = RatchetTree.decodeTls(TlsReader(v.ratchetTree.hexToByteArray()))
-                val generated = TreeKem.generate(tree, sender.index, suite3)
+                val generated = TreeKem.generate(tree, sender.index, suite = suite3)
                 TreeKem.mergePathKeys(tree, sender.index, generated.nodeKeys.map { it.second }, suite3)
                 val c = ctx(tree.treeHash(suite3))
                 val path = UpdatePath(tree.getLeaf(sender.index)!!, TreeKem.encryptPathSecrets(tree, sender.index, generated, emptySet(), c, suite3))

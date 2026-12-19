@@ -20,6 +20,7 @@
  */
 package com.vitorpamplona.mls.schedule
 
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -27,7 +28,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class SecretTreeStaleGenerationTest {
-    private fun tree() = SecretTree(ByteArray(32) { 7 }, leafCount = 4)
+    private fun tree() = SecretTree(ByteArray(32) { 7 }, leafCount = 4, suite = MlsCipherSuite.DEFAULT)
 
     @Test
     fun reusedApplicationGenerationNamesItsSender() {

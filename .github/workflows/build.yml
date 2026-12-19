@@ -169,9 +169,12 @@ jobs:
       - name: Point the build at Quartz if its release is not on Maven Central yet
         run: echo "QUARTZ_ARGS=$(QUARTZ_CLONE_TO=$RUNNER_TEMP/quartz downstream/tools/ci/quartz-args.sh)" >> $GITHUB_ENV
 
+      # Warnings are not errors here: a binding that still calls an overload this mls-kmp
+      # deprecates (marmot-kmp builds with allWarningsAsErrors) must keep building and passing
+      # its tests until it migrates; the deprecations are listed in the job's log.
       - name: ${{ matrix.repo }} tests against this mls-kmp
         working-directory: downstream
-        run: ./gradlew $QUARTZ_ARGS -PmlsKmpDir=$GITHUB_WORKSPACE/mls-kmp ${{ matrix.task }}
+        run: ./gradlew $QUARTZ_ARGS -PmlsKmpDir=$GITHUB_WORKSPACE/mls-kmp -PwarningsAsErrors=false ${{ matrix.task }}
 
       - name: Flag a downstream break
         if: failure()

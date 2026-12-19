@@ -219,19 +219,25 @@ public class RatchetTree(
         internal val leafCount: Int,
     )
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("treeHash(suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun treeHash(): ByteArray = treeHash(MlsCipherSuite.DEFAULT)
 
     /**
      * Compute the tree hash for this ratchet tree (RFC 9420 Section 7.9).
      * Used in GroupContext to bind the group state to the tree.
      */
-    public fun treeHash(suite: MlsCipherSuite = MlsCipherSuite.DEFAULT): ByteArray {
+    public fun treeHash(suite: MlsCipherSuite): ByteArray {
         val rootIdx = BinaryTree.root(_leafCount)
         return treeHashNode(rootIdx, suite)
     }
 
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("treeHashWithLeafCount(logicalLeafCount, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public fun treeHashWithLeafCount(logicalLeafCount: Int): ByteArray = treeHashWithLeafCount(logicalLeafCount, MlsCipherSuite.DEFAULT)
 
     /**
@@ -240,7 +246,7 @@ public class RatchetTree(
      */
     public fun treeHashWithLeafCount(
         logicalLeafCount: Int,
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ): ByteArray {
         val rootIdx = BinaryTree.root(logicalLeafCount)
         return treeHashNode(rootIdx, suite)

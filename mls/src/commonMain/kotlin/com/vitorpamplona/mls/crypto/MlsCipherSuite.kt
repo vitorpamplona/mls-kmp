@@ -33,7 +33,9 @@ import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.crypto.sha2.sha384
 import com.vitorpamplona.crypto.xwing.XWing
+import com.vitorpamplona.mls.DelicateMlsApi
 import com.vitorpamplona.mls.codec.TlsWriter
+import kotlin.concurrent.Volatile
 import com.vitorpamplona.crypto.hpke.Hpke as GenericHpke
 
 /** A signature key pair in a ciphersuite's own encoding (RFC 9420 §5.1). */
@@ -91,6 +93,13 @@ public abstract class MlsCipherSuite internal constructor(
     /** Size of a signature public key. */
     public abstract val signaturePublicKeyLength: Int
 
+    /**
+     * Size of a signature private key as this engine stores it (a KeyPackageBundle's or a group's
+     * signing key): 64 bytes for Ed25519 (the seed then the public key, crypto-kmp's form), the
+     * 32-byte FIPS 204 seed for ML-DSA-44 (OpenMLS's and MDK's form).
+     */
+    public abstract val signaturePrivateKeyLength: Int
+
     /** Whether the suite's KEM and signature resist a quantum adversary. */
     public abstract val isPostQuantum: Boolean
 
@@ -98,19 +107,21 @@ public abstract class MlsCipherSuite internal constructor(
 
     public abstract fun hash(data: ByteArray): ByteArray
 
+    /** KDF.Extract (RFC 9420 §5.1). */
+    @DelicateMlsApi
     public abstract fun hkdfExtract(
         salt: ByteArray,
         ikm: ByteArray,
     ): ByteArray
 
-    public abstract fun hkdfExpand(
+    internal abstract fun hkdfExpand(
         prk: ByteArray,
         info: ByteArray,
         length: Int,
     ): ByteArray
 
     /** The suite's MAC: HMAC over its hash (membership and confirmation tags, RFC 9420 §5.1). */
-    public abstract fun mac(
+    internal abstract fun mac(
         key: ByteArray,
         data: ByteArray,
     ): ByteArray
@@ -158,6 +169,7 @@ public abstract class MlsCipherSuite internal constructor(
 
     // --- AEAD ---
 
+    @DelicateMlsApi
     public abstract fun aeadEncrypt(
         key: ByteArray,
         nonce: ByteArray,
@@ -166,6 +178,7 @@ public abstract class MlsCipherSuite internal constructor(
     ): ByteArray
 
     /** Throws when authentication fails. */
+    @DelicateMlsApi
     public abstract fun aeadDecrypt(
         key: ByteArray,
         nonce: ByteArray,
@@ -173,7 +186,7 @@ public abstract class MlsCipherSuite internal constructor(
         ciphertext: ByteArray,
     ): ByteArray
 
-    public fun randomBytes(length: Int): ByteArray = RandomInstance.bytes(length)
+    internal fun randomBytes(length: Int): ByteArray = RandomInstance.bytes(length)
 
     // --- Signatures ---
 
@@ -184,13 +197,21 @@ public abstract class MlsCipherSuite internal constructor(
 
     public fun signatureKeyPair(privateKey: ByteArray): SignatureKeyPair = SignatureKeyPair(privateKey, signaturePublicKey(privateKey))
 
-    public abstract fun sign(
+    /**
+     * The signature key pair a 32-byte [seed] expands to, in this suite's encoding, the same for
+     * every suite here: Ed25519's RFC 8032 secret key, ML-DSA-44's FIPS 204 `ξ`. A binding that
+     * derives a leaf key from a secret of its own calls this, not a scheme of its choosing.
+     */
+    public abstract fun signatureKeyPairFromSeed(seed: ByteArray): SignatureKeyPair
+
+    /** Raw signing, with no MLS label: only [signWithLabel] is the engine's (RFC 9420 §5.1.2). */
+    internal abstract fun sign(
         privateKey: ByteArray,
         message: ByteArray,
     ): ByteArray
 
     /** False for a bad signature or a malformed key or signature; never throws. */
-    public abstract fun verify(
+    internal abstract fun verify(
         publicKey: ByteArray,
         message: ByteArray,
         signature: ByteArray,
@@ -233,7 +254,7 @@ public abstract class MlsCipherSuite internal constructor(
     public abstract fun hpkePublicKey(privateKey: ByteArray): ByteArray
 
     /** Single-shot HPKE SealBase. */
-    public abstract fun hpkeSeal(
+    internal abstract fun hpkeSeal(
         publicKey: ByteArray,
         info: ByteArray,
         aad: ByteArray,
@@ -241,7 +262,7 @@ public abstract class MlsCipherSuite internal constructor(
     ): HpkeCiphertext
 
     /** Single-shot HPKE OpenBase; throws when authentication fails. */
-    public abstract fun hpkeOpen(
+    internal abstract fun hpkeOpen(
         privateKey: ByteArray,
         kemOutput: ByteArray,
         info: ByteArray,
@@ -253,7 +274,7 @@ public abstract class MlsCipherSuite internal constructor(
      * SetupBaseS(publicKey, info), then `context.export(exporterContext, length)`: the external
      * joiner's half of RFC 9420 §8.3. Returns (kem_output, exported secret).
      */
-    public abstract fun hpkeExportSender(
+    internal abstract fun hpkeExportSender(
         publicKey: ByteArray,
         info: ByteArray,
         exporterContext: ByteArray,
@@ -261,7 +282,7 @@ public abstract class MlsCipherSuite internal constructor(
     ): Pair<ByteArray, ByteArray>
 
     /** SetupBaseR(kemOutput, privateKey, info), then export: the members' half of RFC 9420 §8.3. */
-    public abstract fun hpkeExportReceiver(
+    internal abstract fun hpkeExportReceiver(
         kemOutput: ByteArray,
         privateKey: ByteArray,
         info: ByteArray,
@@ -300,11 +321,14 @@ public abstract class MlsCipherSuite internal constructor(
         /** The suite a group or KeyPackage gets when none is named. */
         public val DEFAULT: MlsCipherSuite get() = Suite0001
 
+        // Lazy, not initialized with the companion: the suites are subclasses, and building
+        // them while MlsCipherSuite's own class is still initializing would read them as null.
+
         /** Every suite this engine can run a group on, in no order. */
-        public val SUPPORTED: List<MlsCipherSuite> get() = listOf(Suite0001, Suite0020)
+        public val SUPPORTED: List<MlsCipherSuite> by lazy { listOf(Suite0001, Suite0020) }
 
         /** Every supported suite id. */
-        public val SUPPORTED_IDS: List<Int> get() = SUPPORTED.map { it.id }
+        public val SUPPORTED_IDS: List<Int> by lazy { SUPPORTED.map { it.id } }
 
         /** The suite with [id], or null when this engine does not implement it. */
         public fun forIdOrNull(id: Int): MlsCipherSuite? =
@@ -321,6 +345,7 @@ public abstract class MlsCipherSuite internal constructor(
          * through the whole engine. Off everywhere else; tests turn it back
          * off when done.
          */
+        @Volatile
         internal var testOnlySuitesAccepted: Boolean = false
 
         /** The suite with [id]; throws [IllegalArgumentException] when this engine does not implement it. */
@@ -374,6 +399,7 @@ private object Suite0001 : MlsCipherSuite(0x0001, "MLS_128_DHKEMX25519_AES128GCM
     override val kemPublicKeyLength: Int = MlsCryptoProvider.KEM_PUBLIC_KEY_LENGTH
     override val kemPrivateKeyLength: Int = MlsCryptoProvider.KEM_SECRET_KEY_LENGTH
     override val signaturePublicKeyLength: Int = MlsCryptoProvider.SIGNATURE_PUBLIC_KEY_LENGTH
+    override val signaturePrivateKeyLength: Int = 64
     override val isPostQuantum: Boolean = false
 
     override fun hash(data: ByteArray): ByteArray = MlsCryptoProvider.hash(data)
@@ -439,6 +465,8 @@ private object Suite0001 : MlsCipherSuite(0x0001, "MLS_128_DHKEMX25519_AES128GCM
     override fun generateSignatureKeyPair(): SignatureKeyPair = Ed25519.generateKeyPair().let { SignatureKeyPair(it.privateKey, it.publicKey) }
 
     override fun signaturePublicKey(privateKey: ByteArray): ByteArray = Ed25519.publicFromPrivate(privateKey)
+
+    override fun signatureKeyPairFromSeed(seed: ByteArray): SignatureKeyPair = SuiteSignature.ED25519.keyPairFromSeed(seed)
 
     override fun sign(
         privateKey: ByteArray,
@@ -587,11 +615,33 @@ internal enum class SuiteAead(
 /** The signature scheme of a composed suite. */
 internal enum class SuiteSignature(
     val publicKeyLength: Int,
+    val privateKeyLength: Int,
 ) {
-    ED25519(32),
+    /** The private key is crypto-kmp's 64 bytes, seed then public key. */
+    ED25519(32, 64),
 
     /** Pure ML-DSA-44 (FIPS 204), empty context; the private key is the 32-byte seed. */
-    ML_DSA_44(MlDsa44.PUBLIC_KEY_SIZE),
+    ML_DSA_44(MlDsa44.PUBLIC_KEY_SIZE, MlDsa44.SEED_SIZE),
+    ;
+
+    fun keyPairFromSeed(seed: ByteArray): SignatureKeyPair {
+        require(seed.size == SEED_SIZE) { "A signature key seed is $SEED_SIZE bytes, not ${seed.size}" }
+        return when (this) {
+            ED25519 -> {
+                Ed25519.keyPairFromSeed(seed).let { SignatureKeyPair(it.privateKey, it.publicKey) }
+            }
+
+            ML_DSA_44 -> {
+                val kp = MlDsa44.keyPairFromSeed(seed)
+                kp.privateKey.fill(0)
+                SignatureKeyPair(kp.seed, kp.publicKey)
+            }
+        }
+    }
+
+    companion object {
+        const val SEED_SIZE = 32
+    }
 }
 
 /**
@@ -616,6 +666,7 @@ internal open class ComposedSuite(
     override val kemPublicKeyLength: Int = kem?.publicKeySize ?: 0
     override val kemPrivateKeyLength: Int = kem?.privateKeySize ?: 0
     override val signaturePublicKeyLength: Int = signature?.publicKeyLength ?: 0
+    override val signaturePrivateKeyLength: Int = signature?.privateKeyLength ?: 0
     override val isPostQuantum: Boolean = kem == HpkeKem.XWING && signature == SuiteSignature.ML_DSA_44
 
     private fun requireHpke(): GenericHpke = hpke ?: throw UnsupportedOperationException("$name has no KEM")
@@ -671,9 +722,23 @@ internal open class ComposedSuite(
 
     override fun generateSignatureKeyPair(): SignatureKeyPair =
         when (requireSignature()) {
-            SuiteSignature.ED25519 -> Ed25519.generateKeyPair().let { SignatureKeyPair(it.privateKey, it.publicKey) }
-            SuiteSignature.ML_DSA_44 -> MlDsa44.generateKeyPair().let { SignatureKeyPair(it.seed, it.publicKey) }
+            SuiteSignature.ED25519 -> {
+                Ed25519.generateKeyPair().let { SignatureKeyPair(it.privateKey, it.publicKey) }
+            }
+
+            // Through keyPairFromSeed, which wipes the expanded key, so no copy of the seed or of
+            // the 2,560-byte expanded key is left behind (MlDsa44.generateKeyPair keeps both).
+            SuiteSignature.ML_DSA_44 -> {
+                val seed = RandomInstance.bytes(SuiteSignature.SEED_SIZE)
+                try {
+                    SuiteSignature.ML_DSA_44.keyPairFromSeed(seed)
+                } finally {
+                    seed.fill(0)
+                }
+            }
         }
+
+    override fun signatureKeyPairFromSeed(seed: ByteArray): SignatureKeyPair = requireSignature().keyPairFromSeed(seed)
 
     override fun signaturePublicKey(privateKey: ByteArray): ByteArray =
         when (requireSignature()) {

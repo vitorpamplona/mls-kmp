@@ -21,6 +21,7 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.InternalMlsApi
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -136,15 +137,15 @@ class AuditRegressionTest {
     fun aCommitCannotReferenceAProposalWeStagedButNeverSent() {
         val t = trio()
         t.carol.proposeRemove(t.bob.leafIndex) // staged, never sent: nobody else holds it
-        val guessedRef = Framing.proposalRef(Proposal.Remove(t.bob.leafIndex).toTlsBytes())
+        val guessedRef = Framing.proposalRef(Proposal.Remove(t.bob.leafIndex).toTlsBytes(), suite = MlsCipherSuite.DEFAULT)
 
         val state = t.alice.saveState()
         val ctx = state.groupContext.toTlsBytes()
         val body = Commit(listOf(ProposalOrRef.Reference(guessedRef)), null).toTlsBytes()
         val content = FramedContent(t.alice.groupId, t.alice.epoch, Sender(SenderType.MEMBER, t.alice.leafIndex), ByteArray(0), ContentType.COMMIT, body)
-        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx)
+        val signature = Framing.sign(state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx, suite = MlsCipherSuite.DEFAULT)
         val tag = ByteArray(32)
-        val membershipTag = Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, tag)
+        val membershipTag = Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, tag, suite = MlsCipherSuite.DEFAULT)
         val forged = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, tag, membershipTag)).toTlsBytes()
 
         val error = assertFailsWith<IllegalArgumentException> { t.carol.processMessage(forged) }

@@ -20,6 +20,7 @@
  */
 package com.vitorpamplona.mls.schedule
 
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -30,15 +31,15 @@ class SecretTreeSkippedSecretsTest {
 
     @Test
     fun skippedSecretsRoundTripIntoAFreshTree() {
-        val reference = SecretTree(encryptionSecret, leafCount = 2)
-        val tree = SecretTree(encryptionSecret, leafCount = 2)
+        val reference = SecretTree(encryptionSecret, leafCount = 2, suite = MlsCipherSuite.DEFAULT)
+        val tree = SecretTree(encryptionSecret, leafCount = 2, suite = MlsCipherSuite.DEFAULT)
         tree.applicationKeyNonceForGeneration(leafIndex = 1, generation = 3)
         tree.handshakeKeyNonceForGeneration(leafIndex = 0, generation = 1)
 
         assertEquals(setOf(1 to 0, 1 to 1, 1 to 2), tree.exportSkippedApplicationSecrets().keys)
         assertEquals(setOf(0 to 0), tree.exportSkippedHandshakeSecrets().keys)
 
-        val restored = SecretTree(encryptionSecret, leafCount = 2)
+        val restored = SecretTree(encryptionSecret, leafCount = 2, suite = MlsCipherSuite.DEFAULT)
         restored.importSenderStates(tree.exportSenderStates())
         restored.importSkippedSecrets(tree.exportSkippedApplicationSecrets(), tree.exportSkippedHandshakeSecrets())
 

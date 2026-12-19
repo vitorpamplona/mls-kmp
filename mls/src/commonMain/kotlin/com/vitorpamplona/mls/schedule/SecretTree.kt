@@ -57,9 +57,12 @@ public class SecretTree(
     /** How many skipped generations' keys are kept for late, out-of-order messages. */
     private val outOfOrderTolerance: Int = DEFAULT_OUT_OF_ORDER_TOLERANCE,
     /** The group's ciphersuite: its KDF, `Nh` and AEAD key and nonce sizes. */
-    private val suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    private val suite: MlsCipherSuite,
 ) {
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("SecretTree(encryptionSecret, leafCount, maxForwardDistance, outOfOrderTolerance, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public constructor(
         encryptionSecret: ByteArray,
         leafCount: Int,

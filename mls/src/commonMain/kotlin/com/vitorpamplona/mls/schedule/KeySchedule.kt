@@ -50,9 +50,12 @@ import com.vitorpamplona.mls.crypto.MlsCipherSuite
 public class KeySchedule(
     private val groupContext: ByteArray,
     /** The group's ciphersuite; every derivation runs on its KDF and `Nh`. */
-    private val suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+    private val suite: MlsCipherSuite,
 ) {
-    @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+    @Deprecated(
+        "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+        ReplaceWith("KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+    )
     public constructor(groupContext: ByteArray) : this(groupContext, MlsCipherSuite.DEFAULT)
 
     /**
@@ -123,7 +126,10 @@ public class KeySchedule(
     }
 
     public companion object {
-        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("pskSecret(psks, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
         public fun pskSecret(psks: List<Pair<com.vitorpamplona.mls.messages.PreSharedKeyId, ByteArray>>): ByteArray = pskSecret(psks, MlsCipherSuite.DEFAULT)
 
         /**
@@ -138,7 +144,7 @@ public class KeySchedule(
          */
         public fun pskSecret(
             psks: List<Pair<com.vitorpamplona.mls.messages.PreSharedKeyId, ByteArray>>,
-            suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+            suite: MlsCipherSuite,
         ): ByteArray {
             val zero = ByteArray(suite.hashLength)
             var secret = zero
@@ -157,7 +163,10 @@ public class KeySchedule(
             return secret
         }
 
-        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("mlsExporter(exporterSecret, label, context, length, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
         public fun mlsExporter(
             exporterSecret: ByteArray,
             label: String,
@@ -182,10 +191,13 @@ public class KeySchedule(
             label: String,
             context: ByteArray,
             length: Int,
-            suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+            suite: MlsCipherSuite,
         ): ByteArray = mlsExporter(exporterSecret, label.encodeToByteArray(), context, length, suite)
 
-        @Deprecated("Binary compatibility: the overload without a ciphersuite.", level = DeprecationLevel.HIDDEN)
+        @Deprecated(
+            "Pass the group's MlsCipherSuite: this overload is 0x0001's whatever the group's suite.",
+            ReplaceWith("mlsExporter(exporterSecret, label, context, length, suite = MlsCipherSuite.DEFAULT)", "com.vitorpamplona.mls.crypto.MlsCipherSuite"),
+        )
         public fun mlsExporter(
             exporterSecret: ByteArray,
             label: ByteArray,
@@ -201,7 +213,7 @@ public class KeySchedule(
             label: ByteArray,
             context: ByteArray,
             length: Int,
-            suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+            suite: MlsCipherSuite,
         ): ByteArray {
             val derivedSecret = suite.expandWithLabelRaw(exporterSecret, label, ByteArray(0), suite.hashLength)
             val contextHash = suite.hash(context)

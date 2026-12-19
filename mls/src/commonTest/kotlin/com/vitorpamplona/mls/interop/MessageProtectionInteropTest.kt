@@ -23,6 +23,7 @@ package com.vitorpamplona.mls.interop
 import com.vitorpamplona.mls.JsonMapper
 import com.vitorpamplona.mls.TestResourceLoader
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -80,9 +81,9 @@ class MessageProtectionInteropTest {
         assertEquals(WireFormat.PUBLIC_MESSAGE, msg.wireFormat)
         val pub = PublicMessage.decodeTls(TlsReader(msg.payload))
         val content = pub.framedContent()
-        val tag = Framing.membershipTag(v.membershipKey.hexToByteArray(), content, context(v), pub.signature, pub.confirmationTag)
+        val tag = Framing.membershipTag(v.membershipKey.hexToByteArray(), content, context(v), pub.signature, pub.confirmationTag, suite = MlsCipherSuite.DEFAULT)
         assertContentEquals(tag, pub.membershipTag, "membership_tag")
-        assertTrue(Framing.verify(v.signaturePub.hexToByteArray(), WireFormat.PUBLIC_MESSAGE, content, context(v), pub.signature), "PublicMessage signature")
+        assertTrue(Framing.verify(v.signaturePub.hexToByteArray(), WireFormat.PUBLIC_MESSAGE, content, context(v), pub.signature, suite = MlsCipherSuite.DEFAULT), "PublicMessage signature")
         return pub
     }
 
@@ -94,7 +95,7 @@ class MessageProtectionInteropTest {
         val msg = MlsMessage.decodeTls(TlsReader(bytes))
         assertEquals(WireFormat.PRIVATE_MESSAGE, msg.wireFormat)
         val priv = PrivateMessage.decodeTls(TlsReader(msg.payload))
-        val senderData = PrivateMessageCodec.openSenderData(priv, v.senderDataSecret.hexToByteArray())
+        val senderData = PrivateMessageCodec.openSenderData(priv, v.senderDataSecret.hexToByteArray(), suite = MlsCipherSuite.DEFAULT)
         assertEquals(1, senderData.leafIndex, "sender data leaf index")
         val keyNonce =
             if (priv.contentType == ContentType.APPLICATION) {
@@ -102,9 +103,9 @@ class MessageProtectionInteropTest {
             } else {
                 secretTree.handshakeKeyNonceForGeneration(1, senderData.generation)
             }
-        val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+        val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, suite = MlsCipherSuite.DEFAULT)
         assertTrue(
-            Framing.verify(v.signaturePub.hexToByteArray(), WireFormat.PRIVATE_MESSAGE, opened.content, context(v), opened.signature),
+            Framing.verify(v.signaturePub.hexToByteArray(), WireFormat.PRIVATE_MESSAGE, opened.content, context(v), opened.signature, suite = MlsCipherSuite.DEFAULT),
             "PrivateMessage signature",
         )
         return opened
@@ -116,9 +117,9 @@ class MessageProtectionInteropTest {
         raw: ByteArray,
     ): ByteArray {
         val content = FramedContent(v.groupId.hexToByteArray(), v.epoch, sender, ByteArray(0), contentType, raw)
-        val signature = Framing.sign(signingKey(v), WireFormat.PUBLIC_MESSAGE, content, context(v))
+        val signature = Framing.sign(signingKey(v), WireFormat.PUBLIC_MESSAGE, content, context(v), suite = MlsCipherSuite.DEFAULT)
         val tag = if (contentType == ContentType.COMMIT) ByteArray(32) { 7 } else null
-        val membershipTag = Framing.membershipTag(v.membershipKey.hexToByteArray(), content, context(v), signature, tag)
+        val membershipTag = Framing.membershipTag(v.membershipKey.hexToByteArray(), content, context(v), signature, tag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, tag, membershipTag)).toTlsBytes()
     }
 
@@ -129,10 +130,10 @@ class MessageProtectionInteropTest {
         secretTree: SecretTree,
     ): ByteArray {
         val content = FramedContent(v.groupId.hexToByteArray(), v.epoch, sender, ByteArray(0), contentType, raw)
-        val signature = Framing.sign(signingKey(v), WireFormat.PRIVATE_MESSAGE, content, context(v))
+        val signature = Framing.sign(signingKey(v), WireFormat.PRIVATE_MESSAGE, content, context(v), suite = MlsCipherSuite.DEFAULT)
         val tag = if (contentType == ContentType.COMMIT) ByteArray(32) { 7 } else null
         val keyNonce = if (contentType == ContentType.APPLICATION) secretTree.nextApplicationKeyNonce(1) else secretTree.nextHandshakeKeyNonce(1)
-        return MlsMessage.fromPrivateMessage(PrivateMessageCodec.seal(content, signature, tag, keyNonce, v.senderDataSecret.hexToByteArray(), paddingLength = 13)).toTlsBytes()
+        return MlsMessage.fromPrivateMessage(PrivateMessageCodec.seal(content, signature, tag, keyNonce, v.senderDataSecret.hexToByteArray(), paddingLength = 13, suite = MlsCipherSuite.DEFAULT)).toTlsBytes()
     }
 
     private fun check(
@@ -150,11 +151,11 @@ class MessageProtectionInteropTest {
             assertFailsWith<IllegalArgumentException> { protectPublic(v, contentType, rawBytes) }
         }
 
-        val receiver = SecretTree(v.encryptionSecret.hexToByteArray(), 2)
+        val receiver = SecretTree(v.encryptionSecret.hexToByteArray(), 2, suite = MlsCipherSuite.DEFAULT)
         assertEquals(raw, unprotectPrivate(v, priv.hexToByteArray(), receiver).content.body.toHexKey(), "$contentType PrivateMessage content")
 
-        val ours = protectPrivate(v, contentType, rawBytes, SecretTree(v.encryptionSecret.hexToByteArray(), 2))
-        val opened = unprotectPrivate(v, ours, SecretTree(v.encryptionSecret.hexToByteArray(), 2))
+        val ours = protectPrivate(v, contentType, rawBytes, SecretTree(v.encryptionSecret.hexToByteArray(), 2, suite = MlsCipherSuite.DEFAULT))
+        val opened = unprotectPrivate(v, ours, SecretTree(v.encryptionSecret.hexToByteArray(), 2, suite = MlsCipherSuite.DEFAULT))
         assertEquals(raw, opened.content.body.toHexKey(), "$contentType own PrivateMessage")
     }
 

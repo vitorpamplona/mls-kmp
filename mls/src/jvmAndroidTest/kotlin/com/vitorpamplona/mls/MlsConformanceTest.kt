@@ -24,6 +24,7 @@ import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.crypto.curve25519.X25519
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.crypto.Hpke
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.messages.GroupInfo
@@ -333,11 +334,11 @@ class MlsConformanceTest {
         val commitSecret = ByteArray(32) // all zeros
         val initSecret = ByteArray(32) // all zeros
 
-        val keySchedule = KeySchedule(groupContext)
+        val keySchedule = KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)
         val secrets1 = keySchedule.deriveEpochSecrets(commitSecret, initSecret)
 
         // Same inputs must produce same outputs (for cross-impl comparison)
-        val keySchedule2 = KeySchedule(groupContext)
+        val keySchedule2 = KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)
         val secrets2 = keySchedule2.deriveEpochSecrets(commitSecret.copyOf(), initSecret.copyOf())
 
         assertContentEquals(secrets1.senderDataSecret, secrets2.senderDataSecret, "sender_data_secret")
@@ -355,7 +356,7 @@ class MlsConformanceTest {
         val commitSecret = MlsCryptoProvider.randomBytes(32)
         val initSecret = MlsCryptoProvider.randomBytes(32)
 
-        val keySchedule = KeySchedule(groupContext)
+        val keySchedule = KeySchedule(groupContext, suite = MlsCipherSuite.DEFAULT)
         val secrets = keySchedule.deriveEpochSecrets(commitSecret, initSecret)
 
         // Collect all 32-byte secrets and verify they are all distinct

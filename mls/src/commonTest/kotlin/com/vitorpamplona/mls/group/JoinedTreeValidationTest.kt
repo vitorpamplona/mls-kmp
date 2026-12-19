@@ -21,6 +21,7 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.tree.BinaryTree
 import com.vitorpamplona.mls.tree.Capabilities
@@ -44,7 +45,7 @@ class JoinedTreeValidationTest {
     private fun validate(
         group: MlsGroup,
         tree: RatchetTree,
-        treeHash: ByteArray = tree.treeHash(),
+        treeHash: ByteArray = tree.treeHash(MlsCipherSuite.DEFAULT),
     ) = GroupValidation.validateTree(tree, group.saveState().groupContext.copy(treeHash = treeHash), MlsGroupPolicy.Permissive)
 
     private fun refuses(

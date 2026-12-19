@@ -131,8 +131,8 @@ class MaliciousMemberTest {
         val state = sender.saveState()
         val ctx = state.groupContext.toTlsBytes()
         val content = FramedContent(groupId, epoch, Sender(SenderType.MEMBER, senderLeaf), ByteArray(0), ContentType.COMMIT, Commit(proposals, path).toTlsBytes())
-        val signature = signatureOverride ?: Framing.sign(signingKey ?: state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx)
-        val tag = membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, confirmationTag)
+        val signature = signatureOverride ?: Framing.sign(signingKey ?: state.signingPrivateKey, WireFormat.PUBLIC_MESSAGE, content, ctx, suite = MlsCipherSuite.DEFAULT)
+        val tag = membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, confirmationTag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, tag)).toTlsBytes()
     }
 
@@ -156,8 +156,8 @@ class MaliciousMemberTest {
         val state = w.alice.saveState()
         val ctx = state.groupContext.toTlsBytes()
         val content = FramedContent(groupId, epoch, sender, ByteArray(0), ContentType.PROPOSAL, proposal.toTlsBytes())
-        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, if (sender.senderType == SenderType.MEMBER || sender.senderType == SenderType.NEW_MEMBER_COMMIT) ctx else null)
-        val tag = if (withMembershipTag) membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, null) else null
+        val signature = Framing.sign(signingKey, WireFormat.PUBLIC_MESSAGE, content, if (sender.senderType == SenderType.MEMBER || sender.senderType == SenderType.NEW_MEMBER_COMMIT) ctx else null, suite = MlsCipherSuite.DEFAULT)
+        val tag = if (withMembershipTag) membershipTag ?: Framing.membershipTag(state.epochSecrets.membershipKey, content, ctx, signature, null, suite = MlsCipherSuite.DEFAULT) else null
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, null, tag)).toTlsBytes()
     }
 
@@ -174,7 +174,7 @@ class MaliciousMemberTest {
         val pub = PublicMessage.decodeTls(TlsReader(MlsMessage.decodeTls(TlsReader(honest)).payload))
         val state = w.alice.saveState()
         val tag = confirmationTag(pub.confirmationTag!!)
-        val membership = Framing.membershipTag(state.epochSecrets.membershipKey, pub.framedContent(), state.groupContext.toTlsBytes(), pub.signature, tag)
+        val membership = Framing.membershipTag(state.epochSecrets.membershipKey, pub.framedContent(), state.groupContext.toTlsBytes(), pub.signature, tag, suite = MlsCipherSuite.DEFAULT)
         return MlsMessage.fromPublicMessage(pub.copy(confirmationTag = tag, membershipTag = membership)).toTlsBytes()
     }
 
@@ -211,7 +211,7 @@ class MaliciousMemberTest {
             w.alice
                 .pendingProposalsSnapshot()
                 .last()
-                .proposalRef!!,
+                .proposalRef(MlsCipherSuite.DEFAULT)!!,
         )
     }
 
@@ -234,6 +234,7 @@ class MaliciousMemberTest {
                     .saveState()
                     .groupContext
                     .toTlsBytes(),
+                suite = MlsCipherSuite.DEFAULT,
             )
         return MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, pub.confirmationTag, null)).toTlsBytes()
     }

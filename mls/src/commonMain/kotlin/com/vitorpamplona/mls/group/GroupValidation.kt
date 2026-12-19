@@ -128,7 +128,7 @@ internal object GroupValidation {
         /** False when the caller checks the whole tree's uniqueness and credential support at once. */
         againstMembers: Boolean = true,
         /** The group's ciphersuite: the leaf is signed under it and must list it. */
-        suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
+        suite: MlsCipherSuite,
     ) {
         policy.validateCredential(leaf.credential, leaf.signatureKey)
 
