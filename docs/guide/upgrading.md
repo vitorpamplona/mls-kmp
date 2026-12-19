@@ -49,17 +49,34 @@
 - `KeyPackageBundleCodec.decode` refuses trailing bytes.
 - `commit`, `stageCommit` and `proposalMessage` take their default wire
   format from the policy. The default policy still sends PublicMessages.
-- `buildSelfRemoveProposalMessage` also follows the policy's wire format.
+- `buildSelfRemoveProposalMessage` always sends a PublicMessage, whatever the
+  policy's wire format (draft-ietf-mls-extensions §6.3.1), and a SelfRemove
+  that arrives as a PrivateMessage is refused. `proposalMessage` refuses to
+  send a SelfRemove as a PrivateMessage.
 - An `external_pub` sent as the bare key (ts-mls does this) is accepted.
+- `encrypt` deletes each application message's key and nonce once used
+  (RFC 9420 §9.2) instead of keeping up to 10,000 of them for the echo. The
+  echo is recognized by its bytes and still returns the plaintext, for up to
+  10,000 messages and 16 MiB of plaintext per epoch, oldest forgotten first.
 - The instance method `createKeyPackage(identity, signingKey, ...)` still
   works; its `signingKey` was always ignored.
+- A PrivateMessage uses up its sender's ratchet generation only once its
+  AEAD check passes (RFC 9420 §9.2). A copy with a damaged ciphertext,
+  delivered first, used to cost the genuine message its key.
 - A KeyPackage's lifetime is checked by the member that commits its Add,
   not again by every receiver: a member reading a week-old backlog, or with a
   skewed clock, no longer refuses a commit the rest of the group applied.
 - `commit()` leaves out pooled proposals it cannot commit (a PSK it was never
   given, an Add whose KeyPackage expired in the pool) instead of failing.
+- A member that a commit removes checks the commit's PSKs like every other
+  member (RFC 9420 §12.4.2): a commit naming a PSK it lacks is refused, and
+  the member stays in its epoch, instead of reporting `removedSelf`.
 - A commit can only reference proposals that were sent; one we staged and
   never sent cannot be named by a guessed reference.
+- With a Remove and a SelfRemove of the same leaf both pending, `commit()`
+  takes the SelfRemove and leaves out the Remove, which
+  draft-ietf-mls-extensions §6.3.1 makes invalid; it used to take whichever
+  arrived first.
 - A ReInit that keeps the group_id works: the new group's first commit used
   to leave out the reinit PSK, and every member refused its Welcome.
 - A new group's interim transcript hash follows from its epoch-0
@@ -73,6 +90,10 @@
   for it among epochs it never had.
 - A new group's first epoch secret is random (§11). It was derived from the
   GroupContext alone.
+- An external commit may carry pending SelfRemove proposals by reference,
+  as draft-ietf-mls-extensions §6.3.1 allows, and `externalJoin` takes them
+  as `selfRemoveProposals`. Such commits used to be refused. Any other
+  reference in an external commit is still refused.
 - `MlsGroupState` is at version 10: a key rotation or leaf advertisement
   staged for the next commit survives a restart. Older blobs still restore;
   version 10 blobs do not restore on older releases.

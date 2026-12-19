@@ -21,6 +21,7 @@
 package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.InternalMlsApi
+import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
@@ -32,6 +33,7 @@ import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.messages.ProposalOrRef
+import com.vitorpamplona.mls.messages.ProposalType
 import com.vitorpamplona.mls.platform.TimeUtils
 import com.vitorpamplona.mls.tree.Capabilities
 import com.vitorpamplona.mls.tree.Lifetime
@@ -131,6 +133,51 @@ class AuditRegressionTest {
         assertEquals(3, t.bob.members().size, "the expired Add was left out")
     }
 
+    /** A trio whose leaves list SelfRemove, so its members can commit one. */
+    private fun leavingTrio(): Trio {
+        val leaving = Capabilities(proposals = listOf(ProposalType.SELF_REMOVE.value))
+        val alice = MlsGroup.create("alice".encodeToByteArray(), capabilities = leaving)
+        val b = MlsGroup.createKeyPackage("bob".encodeToByteArray(), capabilities = leaving)
+        val c = MlsGroup.createKeyPackage("carol".encodeToByteArray(), capabilities = leaving)
+        val add = alice.addMembers(listOf(b.keyPackage.toTlsBytes(), c.keyPackage.toTlsBytes()))
+        return Trio(alice, MlsGroup.processWelcome(add.welcomeBytes!!, b), MlsGroup.processWelcome(add.welcomeBytes, c))
+    }
+
+    /**
+     * draft-ietf-mls-extensions-11 §6.3.1: "If there is a pending SelfRemove
+     * proposal for a specific leaf node and a pending Remove proposal for the
+     * same leaf node, the Remove proposal is invalid." The committer takes the
+     * SelfRemove, whichever of the two arrived first.
+     */
+    @Test
+    fun aCommitTakesASelfRemoveOverARemoveOfTheSameLeaf() {
+        for (removeFirst in listOf(true, false)) {
+            val t = leavingTrio()
+            val remove = { t.alice.proposalMessage(t.alice.proposeRemove(t.carol.leafIndex)).also { t.bob.processMessage(it) } }
+            val leave = {
+                t.carol
+                    .buildSelfRemoveProposalMessage()
+                    .first
+                    .also { t.alice.processMessage(it) }
+            }
+            val leaveRef =
+                if (removeFirst) {
+                    remove()
+                    assertIs<ProcessedMessage.StagedProposal>(t.bob.processMessage(leave())).proposalRef
+                } else {
+                    val ref = assertIs<ProcessedMessage.StagedProposal>(t.bob.processMessage(leave())).proposalRef
+                    remove()
+                    ref
+                }
+            val commit = t.bob.commit()
+            val committed = assertIs<ProposalOrRef.Reference>(Commit.decodeTls(TlsReader(commit.commitBytes)).proposals.single())
+            assertContentEquals(leaveRef, committed.proposalRef, "the SelfRemove is committed (Remove first: $removeFirst)")
+            assertIs<ProcessedMessage.AppliedCommit>(t.alice.processMessage(commit.framedCommitBytes))
+            assertTrue(assertIs<ProcessedMessage.AppliedCommit>(t.carol.processMessage(commit.framedCommitBytes)).removedSelf)
+            assertSameEpoch(t.alice, t.bob)
+        }
+    }
+
     // --- A reference only names a proposal that travelled ---
 
     @Test
@@ -221,15 +268,34 @@ class AuditRegressionTest {
     }
 
     /**
-     * Removing a member and bringing in a PSK it does not hold, in one commit,
-     * is how a group shuts a member out of the next epoch. The removed member
-     * still has to see it is out, not refuse the commit over the PSK.
+     * RFC 9420 §12.4.2 has every member processing a commit check that the
+     * PSKs it names are available, with no exception for the member it
+     * removes: that member refuses a commit naming a PSK it lacks, as a
+     * remaining member would, and stays in its epoch.
      */
     @Test
-    fun aMemberRemovedAlongsideAPskItLacksStillSeesItIsOut() {
+    fun aMemberRemovedAlongsideAPskItLacksRefusesTheCommit() {
         val t = trio()
         val id = "kept from bob".encodeToByteArray()
         for (g in listOf(t.alice, t.carol)) g.registerPsk(id, ByteArray(32) { 4 })
+        t.alice.proposeRemove(t.bob.leafIndex)
+        t.alice.proposePsk(id)
+        val commit = t.alice.commit()
+        t.carol.processMessage(commit.framedCommitBytes)
+        assertSameEpoch(t.alice, t.carol)
+        val epoch = t.bob.epoch
+        val error = assertFailsWith<IllegalArgumentException> { t.bob.processMessage(commit.framedCommitBytes) }
+        assertTrue(error.message.orEmpty().contains("PSK not available"), "got '${error.message}'")
+        assertEquals(epoch, t.bob.epoch)
+        assertTrue(t.bob.isLocalMember(), "bob stays in his epoch")
+    }
+
+    /** A removed member that holds the commit's PSK sees it is out. */
+    @Test
+    fun aMemberRemovedAlongsideAPskItHoldsSeesItIsOut() {
+        val t = trio()
+        val id = "known to everyone".encodeToByteArray()
+        for (g in listOf(t.alice, t.bob, t.carol)) g.registerPsk(id, ByteArray(32) { 4 })
         t.alice.proposeRemove(t.bob.leafIndex)
         t.alice.proposePsk(id)
         val commit = t.alice.commit()

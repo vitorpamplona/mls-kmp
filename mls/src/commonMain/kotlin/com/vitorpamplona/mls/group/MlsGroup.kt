@@ -59,7 +59,6 @@ import com.vitorpamplona.mls.messages.Welcome
 import com.vitorpamplona.mls.platform.Hex
 import com.vitorpamplona.mls.platform.TimeUtils
 import com.vitorpamplona.mls.schedule.EpochSecrets
-import com.vitorpamplona.mls.schedule.KeyNonceGeneration
 import com.vitorpamplona.mls.schedule.KeySchedule
 import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.mls.schedule.SenderRatchetState
@@ -143,7 +142,6 @@ public class MlsGroup private constructor(
     private val pendingProposals: MutableList<PendingProposal> = mutableListOf(),
     /** Receiver data of the last [RETAIN_EPOCHS] epochs, oldest first. See [decryptFormerEpoch]. */
     private val retainedEpochs: ArrayDeque<RetainedEpochReceiverData> = ArrayDeque(),
-    private val sentKeys: MutableMap<Int, KeyNonceGeneration> = mutableMapOf(),
     /** Staged keys from proposeSigningKeyRotation — only promoted on successful commit */
     private var pendingSigningKey: ByteArray? = null,
     private var pendingEncryptionKey: ByteArray? = null,
@@ -539,7 +537,7 @@ public class MlsGroup private constructor(
         val interimTranscriptHash: ByteArray,
         val pendingProposals: List<PendingProposal>,
         val retainedEpochs: List<RetainedEpochReceiverData>,
-        val sentKeys: Map<Int, KeyNonceGeneration>,
+        val sentApplicationMessages: Map<String, SentApplicationMessage>,
         val pendingSigningKey: ByteArray?,
         val pendingEncryptionKey: ByteArray?,
         val pathPrivateKeys: Map<Int, ByteArray>,
@@ -563,7 +561,7 @@ public class MlsGroup private constructor(
             interimTranscriptHash = interimTranscriptHash,
             pendingProposals = pendingProposals.toList(),
             retainedEpochs = retainedEpochs.toList(),
-            sentKeys = sentKeys.toMap(),
+            sentApplicationMessages = sentApplicationMessages.toMap(),
             pendingSigningKey = pendingSigningKey,
             pendingEncryptionKey = pendingEncryptionKey,
             pathPrivateKeys = pathPrivateKeys.toMap(),
@@ -588,8 +586,9 @@ public class MlsGroup private constructor(
         pendingProposals.addAll(s.pendingProposals)
         retainedEpochs.clear()
         retainedEpochs.addAll(s.retainedEpochs)
-        sentKeys.clear()
-        sentKeys.putAll(s.sentKeys)
+        sentApplicationMessages.clear()
+        sentApplicationMessages.putAll(s.sentApplicationMessages)
+        sentApplicationBytes = s.sentApplicationMessages.values.sumOf { it.size }
         pendingSigningKey = s.pendingSigningKey
         pendingEncryptionKey = s.pendingEncryptionKey
         pathPrivateKeys.clear()
@@ -1535,7 +1534,7 @@ public class MlsGroup private constructor(
         pendingLeafAdvertisement = null
         pendingUpdateKeys.clear()
         pendingProposals.clear()
-        sentKeys.clear()
+        forgetSentApplicationMessages()
         applied.reInit?.let { reInitPending = it }
 
         return CommitResult(
@@ -1550,9 +1549,11 @@ public class MlsGroup private constructor(
     /**
      * The pending proposals a commit of ours can carry, chosen the way RFC 9420
      * §12.2 asks a committer to when the pool holds conflicting ones: a Remove
-     * beats an Update of the same leaf, the newest Update of a leaf wins, other
-     * proposals beat a ReInit, the last GroupContextExtensions wins, and the
-     * first of several identical PSKs or Adds of one client is kept.
+     * beats an Update of the same leaf, a SelfRemove beats a Remove of its
+     * sender's leaf (draft-ietf-mls-extensions §6.3.1), the newest Update of a
+     * leaf wins, other proposals beat a ReInit, the last GroupContextExtensions
+     * wins, and the first of several identical PSKs or Adds of one client is
+     * kept.
      *
      * Our own Updates are left out — the UpdatePath carries the rotation — as
      * are proposals that would remove us: a committer cannot commit its own
@@ -1580,6 +1581,9 @@ public class MlsGroup private constructor(
 
         val removed = mutableSetOf<Int>()
         candidates.forEach { p -> removedLeafOf(p)?.let { removed.add(it) } }
+        // draft-ietf-mls-extensions §6.3.1: a Remove of a leaf with a pending
+        // SelfRemove is invalid, whichever arrived first.
+        val selfRemoved = candidates.filter { it.proposal is Proposal.SelfRemove }.mapTo(mutableSetOf()) { it.senderLeafIndex }
 
         val lastUpdateFor = mutableMapOf<Int, PendingProposal>()
         candidates.forEach { p -> if (p.proposal is Proposal.Update) lastUpdateFor[p.senderLeafIndex] = p }
@@ -1598,7 +1602,7 @@ public class MlsGroup private constructor(
             candidates.filter { p ->
                 when (val q = p.proposal) {
                     is Proposal.Update -> p.senderLeafIndex !in removed && lastUpdateFor[p.senderLeafIndex] === p
-                    is Proposal.Remove -> removedSeen.add(q.removedLeafIndex)
+                    is Proposal.Remove -> q.removedLeafIndex !in selfRemoved && removedSeen.add(q.removedLeafIndex)
                     is Proposal.SelfRemove -> removedSeen.add(p.senderLeafIndex)
                     is Proposal.GroupContextExtensions -> p === lastGce
                     is Proposal.Psk -> pskSeen.add(q.psk.identityKey())
@@ -1682,7 +1686,8 @@ public class MlsGroup private constructor(
         var resyncedLeaf: LeafNode? = null
         for (p in proposals) {
             val removed = removedLeafOf(p) ?: continue
-            if (committer == null) resyncedLeaf = tree.getLeaf(removed)
+            // An external commit's one Remove is a resync; its SelfRemoves are not.
+            if (committer == null && p.proposal is Proposal.Remove) resyncedLeaf = tree.getLeaf(removed)
             tree.removeLeaf(removed)
         }
 
@@ -1745,18 +1750,17 @@ public class MlsGroup private constructor(
         if (committer == null) {
             require(proposals.count { it.proposal is Proposal.ExternalInit } == 1) { "An external commit carries exactly one ExternalInit" }
             require(proposals.count { it.proposal is Proposal.Remove } <= 1) { "An external commit removes at most one leaf" }
-            require(proposals.all { it.proposal is Proposal.ExternalInit || it.proposal is Proposal.Remove || it.proposal is Proposal.Psk }) {
-                "An external commit may carry only ExternalInit, Remove and PreSharedKey proposals"
+            // draft-ietf-mls-extensions §6.3.1 adds members' pending SelfRemoves,
+            // which come by reference (an inline one has no member sender).
+            require(
+                proposals.all {
+                    it.proposal is Proposal.ExternalInit || it.proposal is Proposal.Remove || it.proposal is Proposal.Psk || it.proposal is Proposal.SelfRemove
+                },
+            ) {
+                "An external commit may carry only ExternalInit, Remove and PreSharedKey proposals, and SelfRemove by reference"
             }
         }
 
-        // A member this commit removes need not hold its PSKs: they key the
-        // epoch it is shut out of (and often exist to shut it out).
-        val removesUs =
-            !observer &&
-                proposals.any {
-                    (it.proposal as? Proposal.Remove)?.removedLeafIndex == myLeafIndex || (it.proposal is Proposal.SelfRemove && it.isFrom(myLeafIndex))
-                }
         val touchedLeaves = mutableSetOf<Int>()
         val pskIds = mutableSetOf<String>()
         var gceCount = 0
@@ -1801,8 +1805,11 @@ public class MlsGroup private constructor(
                             "A commit carries at most one reinit or branch PSK"
                         }
                     }
-                    // An observer holds no PSKs; only members staying in can tell one is missing.
-                    if (!observer && !removesUs) requireNotNull(resolvePsk(q.psk)) { "PSK not available: ${q.psk.identityKey()}" }
+                    // RFC 9420 §12.4.2: every member processing a commit checks
+                    // its PSKs are available, a member it removes included, so
+                    // that member refuses what the others refuse. An observer
+                    // holds no PSKs and cannot tell.
+                    if (!observer) requireNotNull(resolvePsk(q.psk)) { "PSK not available: ${q.psk.identityKey()}" }
                 }
 
                 is Proposal.ReInit -> {
@@ -1891,22 +1898,70 @@ public class MlsGroup private constructor(
         paddingLength: Int = 0,
     ): ByteArray {
         check(reInitPending == null) { "The group was reinitialized and must not be used to send (RFC 9420 §11.2)" }
-        trimSentKeys()
         val keyNonce = secretTree.nextApplicationKeyNonce(myLeafIndex)
-        sentKeys[keyNonce.generation] = keyNonce
         val content = ownContent(ContentType.APPLICATION, plaintext, authenticatedData)
         val signature = Framing.sign(signatureKeys.signer(suite, signingPrivateKey), WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes())
         val message = PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength, suite = suite)
-        return MlsMessage.fromPrivateMessage(message).toTlsBytes()
+        // RFC 9420 §9.2: a key and nonce used to encrypt are consumed and
+        // deleted at once; the echo is recognised by its bytes instead.
+        keyNonce.key.fill(0)
+        keyNonce.nonce.fill(0)
+        val messageBytes = MlsMessage.fromPrivateMessage(message).toTlsBytes()
+        rememberSentApplicationMessage(messageBytes, SentApplicationMessage(plaintext.copyOf(), authenticatedData.copyOf()))
+        return messageBytes
     }
 
-    private fun trimSentKeys() {
-        if (sentKeys.size > MAX_SENT_KEYS) {
-            sentKeys.keys
-                .sorted()
-                .take(sentKeys.size - MAX_SENT_KEYS)
-                .forEach { sentKeys.remove(it) }
+    /** An application message we sent, remembered by its message bytes so the delivery service's echo is recognised. */
+    private class SentApplicationMessage(
+        val plaintext: ByteArray,
+        val authenticatedData: ByteArray,
+    ) {
+        /** What keeping it costs, counted against [MAX_SENT_APPLICATION_BYTES]. */
+        val size: Long get() = plaintext.size.toLong() + authenticatedData.size
+    }
+
+    /**
+     * Our own application messages of this epoch, by hash, oldest first. We
+     * cannot decrypt them again: their key and nonce were deleted once used
+     * (RFC 9420 §9.2). An echo is recognised by its bytes, as our proposals'
+     * are, and gives back the plaintext we sent.
+     *
+     * Bounded by count ([MAX_SENT_APPLICATION_MESSAGES]) and by the bytes it
+     * holds ([MAX_SENT_APPLICATION_BYTES]): the oldest are forgotten first,
+     * and their echo is then refused like any other stale generation.
+     */
+    private val sentApplicationMessages = mutableMapOf<String, SentApplicationMessage>()
+
+    /** The plaintext and authenticated-data bytes [sentApplicationMessages] holds. */
+    private var sentApplicationBytes = 0L
+
+    private fun rememberSentApplicationMessage(
+        messageBytes: ByteArray,
+        sent: SentApplicationMessage,
+    ) {
+        // One message larger than the whole budget is not kept: its echo is refused.
+        if (sent.size > MAX_SENT_APPLICATION_BYTES) return
+        while (sentApplicationMessages.isNotEmpty() &&
+            (sentApplicationMessages.size >= MAX_SENT_APPLICATION_MESSAGES || sentApplicationBytes + sent.size > MAX_SENT_APPLICATION_BYTES)
+        ) {
+            val oldest = sentApplicationMessages.keys.first()
+            sentApplicationBytes -= sentApplicationMessages.remove(oldest)!!.size
         }
+        sentApplicationMessages[Hex.encode(suite.hash(messageBytes))] = sent
+        sentApplicationBytes += sent.size
+    }
+
+    private fun forgetSentApplicationMessages() {
+        sentApplicationMessages.clear()
+        sentApplicationBytes = 0L
+    }
+
+    /** What we sent in [messageBytes], forgotten once returned, if it is one of our application messages of this epoch. */
+    private fun ownApplicationEcho(messageBytes: ByteArray): SentApplicationMessage? {
+        if (sentApplicationMessages.isEmpty()) return null
+        val sent = sentApplicationMessages.remove(Hex.encode(suite.hash(messageBytes))) ?: return null
+        sentApplicationBytes -= sent.size
+        return sent
     }
 
     private fun ownContent(
@@ -1924,6 +1979,10 @@ public class MlsGroup private constructor(
      * references it resolves here too. A proposal already staged by one of the
      * `propose*` functions is the one sent, not a second copy.
      *
+     * A SelfRemove is only ever a PublicMessage (draft-ietf-mls-extensions
+     * §6.3.1), whatever the policy: pass [WireFormat.PUBLIC_MESSAGE], or use
+     * [buildSelfRemoveProposalMessage].
+     *
      * @return the MLSMessage bytes to deliver to the group.
      */
     public fun proposalMessage(
@@ -1935,7 +1994,11 @@ public class MlsGroup private constructor(
         require(wireFormat == WireFormat.PUBLIC_MESSAGE || wireFormat == WireFormat.PRIVATE_MESSAGE) {
             "A proposal is sent as a PublicMessage or a PrivateMessage, not $wireFormat"
         }
-        require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a proposal as $wireFormat" }
+        if (proposal is Proposal.SelfRemove) {
+            require(wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+        } else {
+            require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a proposal as $wireFormat" }
+        }
         require(proposal !is Proposal.ExternalInit) { "ExternalInit only travels inside an external commit" }
         check(isLocalMember()) { "Not a member of this group" }
         check(reInitPending == null) { "The group was reinitialized and must not be used to send (RFC 9420 §11.2)" }
@@ -2014,14 +2077,12 @@ public class MlsGroup private constructor(
      * PrivateMessage against the given epoch material (RFC 9420 §6.3).
      * Shared by [decrypt] (current epoch) and [decryptFormerEpoch].
      */
-    private inline fun <T> openPrivateMessage(
+    private fun openPrivateMessage(
         privMsg: PrivateMessage,
         senderDataSecret: ByteArray,
         tree: RatchetTree,
         secretTree: SecretTree,
-        allowOwnSentKeys: Boolean,
-        then: (PrivateMessageCodec.Opened) -> T,
-    ): T {
+    ): PrivateMessageCodec.Opened {
         val senderData = PrivateMessageCodec.openSenderData(privMsg, senderDataSecret, suite)
         val senderLeafIndex = senderData.leafIndex
 
@@ -2034,30 +2095,27 @@ public class MlsGroup private constructor(
         }
 
         // Application content uses the application ratchet; proposals and
-        // commits the handshake ratchet (RFC 9420 §9). The key is drawn
-        // provisionally: if the message then fails to open, or [then] refuses
-        // it (a bad signature, an invalid proposal or commit), the ratchet is
-        // put back, so a copy tampered with in transit, or a forgery by
-        // another member, can't burn the generation of the genuine message.
-        val checkpoint = secretTree.checkpoint(senderLeafIndex)
-        val ownSent =
-            if (allowOwnSentKeys && privMsg.contentType == ContentType.APPLICATION && senderLeafIndex == myLeafIndex) {
-                sentKeys.remove(senderData.generation)
-            } else {
-                null
+        // commits the handshake ratchet (RFC 9420 §9). The generation is used
+        // up only once the AEAD accepts the message (§9.2: "(successfully)
+        // decrypt"): a copy with a damaged ciphertext names the genuine
+        // message's sender and generation, and must not cost it its key.
+        val reserved =
+            when (privMsg.contentType) {
+                ContentType.APPLICATION -> secretTree.reserveApplicationKeyNonce(senderLeafIndex, senderData.generation)
+                ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.reserveHandshakeKeyNonce(senderLeafIndex, senderData.generation)
             }
-        try {
-            val keyNonce =
-                ownSent ?: when (privMsg.contentType) {
-                    ContentType.APPLICATION -> secretTree.applicationKeyNonceForGeneration(senderLeafIndex, senderData.generation)
-                    ContentType.COMMIT, ContentType.PROPOSAL -> secretTree.handshakeKeyNonceForGeneration(senderLeafIndex, senderData.generation)
-                }
-            return then(PrivateMessageCodec.openContent(privMsg, senderData, keyNonce, suite))
-        } catch (t: Throwable) {
-            secretTree.rollback(checkpoint)
-            if (ownSent != null) sentKeys[senderData.generation] = ownSent
-            throw t
+        val opened =
+            try {
+                PrivateMessageCodec.openContent(privMsg, senderData, reserved.keyNonce, suite)
+            } catch (t: Throwable) {
+                reserved.discard()
+                throw t
+            }
+        reserved.consume().let {
+            it.key.fill(0)
+            it.nonce.fill(0)
         }
+        return opened
     }
 
     /** Signature-checks an opened APPLICATION PrivateMessage against the given tree/context. */
@@ -2113,10 +2171,8 @@ public class MlsGroup private constructor(
         formerSecrets.importSkippedSecrets(retained.skippedApplicationSecrets, emptyMap())
         if (retained.nodeSecrets.isNotEmpty()) formerSecrets.importNodeSecrets(retained.nodeSecrets)
 
-        val decrypted =
-            openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets, allowOwnSentKeys = false) { opened ->
-                applicationFromOpened(opened, formerTree, retained.groupContext)
-            }
+        val opened = openPrivateMessage(privMsg, retained.senderDataSecret, formerTree, formerSecrets)
+        val decrypted = applicationFromOpened(opened, formerTree, retained.groupContext)
         retainedEpochs[index] =
             retained.copy(
                 senderRatchetStates = formerSecrets.exportSenderStates(),
@@ -2180,6 +2236,9 @@ public class MlsGroup private constructor(
         ownProposalEcho(messageBytes)?.let { sent ->
             return DecryptedMessage(myLeafIndex, ContentType.PROPOSAL, sent.pending.proposal.toTlsBytes(), epoch, sent.authenticatedData) to sent.pending
         }
+        ownApplicationEcho(messageBytes)?.let { sent ->
+            return DecryptedMessage(myLeafIndex, ContentType.APPLICATION, sent.plaintext, epoch, sent.authenticatedData) to null
+        }
 
         // Verify epoch and group ID match current state (RFC 9420 Section 6.1)
         require(privMsg.epoch == epoch) {
@@ -2189,26 +2248,25 @@ public class MlsGroup private constructor(
             "Message group ID doesn't match current group"
         }
 
-        return openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree, allowOwnSentKeys = true) { opened ->
-            val content = opened.content
-            when (content.contentType) {
-                ContentType.APPLICATION -> {
-                    applicationFromOpened(opened, tree, groupContext) to null
-                }
+        val opened = openPrivateMessage(privMsg, epochSecrets.senderDataSecret, tree, secretTree)
+        val content = opened.content
+        return when (content.contentType) {
+            ContentType.APPLICATION -> {
+                applicationFromOpened(opened, tree, groupContext) to null
+            }
 
-                ContentType.PROPOSAL -> {
-                    val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
-                    require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
-                        "FramedContentTBS signature verification failed on PrivateMessage proposal"
-                    }
-                    val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
-                    DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to pending
+            ContentType.PROPOSAL -> {
+                val senderLeaf = checkNotNull(tree.getLeaf(content.sender.leafIndex))
+                require(Framing.verify(signatureKeys, senderLeaf.signatureKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), opened.signature, suite)) {
+                    "FramedContentTBS signature verification failed on PrivateMessage proposal"
                 }
+                val pending = receiveProposal(content, WireFormat.PRIVATE_MESSAGE, opened.signature)
+                DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to pending
+            }
 
-                ContentType.COMMIT -> {
-                    atomically { applyCommit(content, WireFormat.PRIVATE_MESSAGE, opened.signature, requireNotNull(opened.confirmationTag)) }
-                    DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to null
-                }
+            ContentType.COMMIT -> {
+                atomically { applyCommit(content, WireFormat.PRIVATE_MESSAGE, opened.signature, requireNotNull(opened.confirmationTag)) }
+                DecryptedMessage(content.sender.leafIndex, content.contentType, content.body, content.epoch, content.authenticatedData) to null
             }
         }
     }
@@ -2418,8 +2476,13 @@ public class MlsGroup private constructor(
                     }
 
                     is ProposalOrRef.Reference -> {
-                        require(committer != null) { "An external commit cannot reference proposals (RFC 9420 §12.4.3.2)" }
-                        requireNotNull(findPendingProposal(proposalOrRef.proposalRef)) {
+                        val pending = findPendingProposal(proposalOrRef.proposalRef)
+                        // RFC 9420 §12.4.3.2 gives an external commit no references;
+                        // draft-ietf-mls-extensions §6.3.1 allows pending SelfRemoves.
+                        require(committer != null || pending?.proposal is Proposal.SelfRemove) {
+                            "An external commit cannot reference proposals other than SelfRemove (RFC 9420 §12.4.3.2, draft-ietf-mls-extensions §6.3.1)"
+                        }
+                        requireNotNull(pending) {
                             "Commit references unknown proposal (ref not found in pending proposals)"
                         }
                     }
@@ -2438,9 +2501,10 @@ public class MlsGroup private constructor(
         // public about it is checked below as for anyone else, so a member
         // cannot talk us out of the group with one the others would refuse.
         // Only the key schedule is out of reach — the path was not encrypted
-        // to us, and its PSKs need not be ours — and with it the confirmation
-        // tag. Judge by the proposals, not the tree: the same commit may add
-        // someone into our old leaf.
+        // to us — and with it the confirmation tag; its PSKs were still
+        // checked to be available (validateProposalList). Judge by the
+        // proposals, not the tree: the same commit may add someone into our
+        // old leaf.
         val removesUs = !observer && (myLeafIndex in applied.removedLeaves || !isLocalMember())
         val followsKeySchedule = !observer && !removesUs
         val pskSecret = if (followsKeySchedule) KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite) else ByteArray(0)
@@ -2521,7 +2585,7 @@ public class MlsGroup private constructor(
             // The tree we keep shows the commit that took us out; nothing else follows.
             removedFromGroup = true
             pendingProposals.clear()
-            sentKeys.clear()
+            forgetSentApplicationMessages()
             pendingCommit = null
             return
         }
@@ -2560,7 +2624,7 @@ public class MlsGroup private constructor(
         applied.reInit?.let { reInitPending = it }
         pendingProposals.clear()
         pendingUpdateKeys.clear()
-        sentKeys.clear()
+        forgetSentApplicationMessages()
         pendingCommit = null
     }
 
@@ -2682,7 +2746,13 @@ public class MlsGroup private constructor(
         when (sender.senderType) {
             SenderType.MEMBER -> {
                 require(proposal !is Proposal.ExternalInit) { "ExternalInit is never sent on its own" }
-                require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a member's proposal as $wireFormat" }
+                if (proposal is Proposal.SelfRemove) {
+                    // The draft states the rule for the sender; a receiver
+                    // holds it to it, whatever the policy accepts otherwise.
+                    require(wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+                } else {
+                    require(policy.wireFormatPolicy.accepts(wireFormat)) { "The group's wire format policy refuses a member's proposal as $wireFormat" }
+                }
             }
 
             SenderType.EXTERNAL -> {
@@ -3144,8 +3214,14 @@ public class MlsGroup private constructor(
     }
 
     public companion object {
-        private const val MAX_SENT_KEYS = 10_000
+        private const val MAX_SENT_APPLICATION_MESSAGES = 10_000
+
+        /** Plaintext and authenticated-data bytes kept for our own echoes: as much as one message of the default size cap. */
+        private const val MAX_SENT_APPLICATION_BYTES: Long = 16L * 1024 * 1024
         private const val MAX_SENT_PROPOSAL_MESSAGES = 256
+
+        /** draft-ietf-mls-extensions-11 §6.3.1, for a SelfRemove in any other wire format. */
+        private const val SELF_REMOVE_WIRE_FORMAT = "A SelfRemove proposal MUST be sent as a PublicMessage (draft-ietf-mls-extensions §6.3.1)"
 
         // RFC 9420 §13.3 IANA registry: 0x0002 is ratchet_tree.
         // (0x0001 is application_id — using it here makes Welcomes
@@ -3941,6 +4017,13 @@ public class MlsGroup private constructor(
          *   commit); its credential must equal the new one
          * @param psks external or resumption PSKs to fold into the new epoch
          * @param authenticatedData the commit's `authenticated_data`
+         * @param selfRemoveProposals the group's pending SelfRemove proposals,
+         *   each the PublicMessage it was sent in, for the commit to carry by
+         *   reference. draft-ietf-mls-extensions §6.3.1 has a joiner fetch them
+         *   along with the GroupInfo and include them all. Each must be a
+         *   SelfRemove of this epoch signed by a member of the GroupInfo's tree;
+         *   its membership tag needs the epoch's secrets and is left to the
+         *   members.
          * @return the new MlsGroup along with the raw inner commit bytes and a
          *   wire-ready PublicMessage envelope. Existing group members consume
          *   the framed bytes via [MlsGroup.processFramedCommit].
@@ -3956,8 +4039,10 @@ public class MlsGroup private constructor(
             resyncLeafIndex: Int? = null,
             psks: List<Pair<PreSharedKeyId, ByteArray>> = emptyList(),
             authenticatedData: ByteArray = ByteArray(0),
+            selfRemoveProposals: List<ByteArray> = emptyList(),
         ): ExternalJoinResult {
             requireMessageSize(policy, groupInfoBytes, ratchetTree)
+            for (message in selfRemoveProposals) requireMessageSize(policy, message)
             val groupInfo = decodeGroupInfo(groupInfoBytes)
             val groupContext = groupInfo.groupContext
             GroupValidation.validateExtensions(groupInfo.extensions, GroupValidation.ExtensionContext.GROUP_INFO)
@@ -4004,6 +4089,7 @@ public class MlsGroup private constructor(
                     policy = policy,
                 )
             for ((id, value) in psks) joiner.pskStore[id.identityKey()] = value
+            val selfRemoves = selfRemoveProposals.map { joiner.pendingSelfRemove(it) }
             val commitBytes =
                 joiner.buildExternalCommit(
                     kemOutput = kemOutput,
@@ -4014,9 +4100,25 @@ public class MlsGroup private constructor(
                     resyncLeafIndex = resyncLeafIndex,
                     psks = psks.map { it.first },
                     authenticatedData = authenticatedData,
+                    selfRemoves = selfRemoves,
                 )
             return ExternalJoinResult(group = joiner, commitBytes = commitBytes.first, framedCommitBytes = commitBytes.second)
         }
+
+        /** [externalJoin] as it was before `selfRemoveProposals`, kept so code compiled against it still links. */
+        @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+        public fun externalJoin(
+            groupInfoBytes: ByteArray,
+            identity: ByteArray,
+            signingKey: ByteArray? = null,
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            capabilities: Capabilities = policy.defaultLeafCapabilities,
+            leafExtensions: List<Extension> = emptyList(),
+            ratchetTree: ByteArray? = null,
+            resyncLeafIndex: Int? = null,
+            psks: List<Pair<PreSharedKeyId, ByteArray>> = emptyList(),
+            authenticatedData: ByteArray = ByteArray(0),
+        ): ExternalJoinResult = externalJoin(groupInfoBytes, identity, signingKey, policy, capabilities, leafExtensions, ratchetTree, resyncLeafIndex, psks, authenticatedData, selfRemoveProposals = emptyList())
 
         /**
          * Restore a group from a previously saved [MlsGroupState].
@@ -4157,6 +4259,7 @@ public class MlsGroup private constructor(
         resyncLeafIndex: Int?,
         psks: List<PreSharedKeyId>,
         authenticatedData: ByteArray,
+        selfRemoves: List<PendingProposal>,
     ): Pair<ByteArray, ByteArray> {
         val preContext = groupContext
         val preContextBytes = preContext.toTlsBytes()
@@ -4164,7 +4267,7 @@ public class MlsGroup private constructor(
         val inline = mutableListOf<Proposal>(Proposal.ExternalInit(kemOutput))
         resyncLeafIndex?.let { inline.add(Proposal.Remove(it)) }
         psks.forEach { inline.add(Proposal.Psk(it)) }
-        val proposals = inline.map { PendingProposal(it, 0, senderType = SenderType.NEW_MEMBER_COMMIT) }
+        val proposals = inline.map { PendingProposal(it, 0, senderType = SenderType.NEW_MEMBER_COMMIT) } + selfRemoves
 
         val applied = applyProposalList(proposals, committer = null)
         val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite)
@@ -4217,7 +4320,8 @@ public class MlsGroup private constructor(
         val newTreeHash = tree.treeHash(suite)
         val provisional = groupContext.copy(epoch = preContext.epoch + 1, treeHash = newTreeHash).toTlsBytes()
         val nodes = TreeKem.encryptPathSecrets(tree, leafIndex, generated, emptySet(), provisional, suite)
-        val commitBytes = Commit(inline.map { ProposalOrRef.Inline(it) }, UpdatePath(leaf, nodes)).toTlsBytes()
+        val proposalsOrRefs = inline.map { ProposalOrRef.Inline(it) } + selfRemoves.map { ProposalOrRef.Reference(checkNotNull(it.proposalRef(suite))) }
+        val commitBytes = Commit(proposalsOrRefs, UpdatePath(leaf, nodes)).toTlsBytes()
 
         // RFC 9420 §12.4.3.2: signed by the new member, sender new_member_commit,
         // over the GroupContext of the epoch it joins from.
@@ -4249,6 +4353,31 @@ public class MlsGroup private constructor(
 
         val framed = MlsMessage.fromPublicMessage(Framing.publicMessage(content, signature, confirmationTag, membershipTag = null)).toTlsBytes()
         return commitBytes to framed
+    }
+
+    /**
+     * A pending SelfRemove an external joiner was handed with the GroupInfo
+     * (draft-ietf-mls-extensions §6.3.1), checked as far as a non-member can:
+     * a PublicMessage SelfRemove of this group and epoch, signed by the member
+     * at its sender leaf. Its membership tag needs the epoch's secrets, which
+     * only the members hold, and they check it.
+     */
+    private fun pendingSelfRemove(messageBytes: ByteArray): PendingProposal {
+        val mlsMsg = MlsMessage.decodeTls(TlsReader(messageBytes))
+        require(mlsMsg.wireFormat == WireFormat.PUBLIC_MESSAGE) { SELF_REMOVE_WIRE_FORMAT }
+        val pubMsg = decodePublicMessage(mlsMsg)
+        require(pubMsg.contentType == ContentType.PROPOSAL) { "Expected a SelfRemove proposal, got ${pubMsg.contentType}" }
+        require(pubMsg.groupId.contentEquals(groupId)) { "SelfRemove group ID doesn't match the GroupInfo's" }
+        require(pubMsg.epoch == epoch) { "SelfRemove epoch ${pubMsg.epoch} doesn't match the GroupInfo's epoch $epoch" }
+        require(pubMsg.sender.senderType == SenderType.MEMBER) { "A SelfRemove comes from a member" }
+        val content = pubMsg.framedContent()
+        require(content.proposal() is Proposal.SelfRemove) { "An external commit takes only SelfRemove proposals by reference" }
+        val leafIndex = pubMsg.sender.leafIndex
+        val leaf = requireNotNull(tree.getLeaf(leafIndex)) { "SelfRemove from a non-member leaf $leafIndex" }
+        require(Framing.verify(leaf.signatureKey, WireFormat.PUBLIC_MESSAGE, content, groupContext.toTlsBytes(), pubMsg.signature, suite)) {
+            "Invalid FramedContentTBS signature on SelfRemove from leaf $leafIndex"
+        }
+        return PendingProposal(Proposal.SelfRemove(), leafIndex, Framing.authenticatedContent(WireFormat.PUBLIC_MESSAGE, content, pubMsg.signature))
     }
 
     /**
@@ -4305,9 +4434,10 @@ public class MlsGroup private constructor(
     }
 
     /**
-     * Build a standalone SelfRemove proposal (draft-ietf-mls-extensions) in
-     * the policy's [WireFormatPolicy.outgoing] format, staged in our own pool
-     * too.
+     * Build a standalone SelfRemove proposal (draft-ietf-mls-extensions) as a
+     * PublicMessage, whatever the policy's [WireFormatPolicy.outgoing] format
+     * (§6.3.1: "these proposals MUST be sent in an MLS PublicMessage"),
+     * staged in our own pool too.
      *
      * A member leaves by asking: it cannot commit its own removal, so another
      * member commits the proposal by reference. The second return value is
@@ -4318,7 +4448,7 @@ public class MlsGroup private constructor(
         policy.authorizeSelfRemove(view())
         val preCommitExporterSecret =
             policy.commitExporter?.let { exporterSecret(it.label, it.context, it.length) } ?: ByteArray(0)
-        return proposalMessage(Proposal.SelfRemove()) to preCommitExporterSecret
+        return proposalMessage(Proposal.SelfRemove(), WireFormat.PUBLIC_MESSAGE) to preCommitExporterSecret
     }
 }
 

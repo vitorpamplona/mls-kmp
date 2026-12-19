@@ -33,8 +33,12 @@ import com.vitorpamplona.mls.framing.PublicMessage
 import com.vitorpamplona.mls.framing.Sender
 import com.vitorpamplona.mls.framing.SenderType
 import com.vitorpamplona.mls.framing.WireFormat
+import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.GroupInfo
 import com.vitorpamplona.mls.messages.Proposal
+import com.vitorpamplona.mls.messages.ProposalOrRef
+import com.vitorpamplona.mls.messages.ProposalType
+import com.vitorpamplona.mls.tree.Capabilities
 import com.vitorpamplona.mls.tree.RatchetTree
 import com.vitorpamplona.mls.tree.TreeNode
 import kotlin.test.Test
@@ -45,6 +49,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * 0x0020 through the public API, past what [PostQuantumSuiteTest] covers: message
@@ -173,6 +178,37 @@ class PostQuantumEndToEndTest {
                 .content
                 .decodeToString(),
         )
+    }
+
+    /**
+     * draft-ietf-mls-extensions-11 §6.3.1 on 0x0020: a joiner's external commit carries a pending
+     * SelfRemove by its SHA-384 reference, and the joiner checks its ML-DSA-44 signature.
+     */
+    @Test
+    fun anExternalCommitCarriesAPendingSelfRemoveByReference() {
+        val leaving = Capabilities(proposals = listOf(ProposalType.SELF_REMOVE.value))
+        val alice = MlsGroup.create("alice".encodeToByteArray(), capabilities = leaving, cipherSuite = pq)
+        val b = MlsGroup.createKeyPackage("bob".encodeToByteArray(), pq, capabilities = leaving)
+        val c = MlsGroup.createKeyPackage("carol".encodeToByteArray(), pq, capabilities = leaving)
+        val add = alice.addMembers(listOf(b.keyPackage.toTlsBytes(), c.keyPackage.toTlsBytes()))
+        val bob = MlsGroup.processWelcome(add.welcomeBytes!!, b)
+        val carol = MlsGroup.processWelcome(add.welcomeBytes, c)
+
+        val (leave, _) = carol.buildSelfRemoveProposalMessage()
+        val leaveRef = assertIs<ProcessedMessage.StagedProposal>(alice.processMessage(leave)).proposalRef
+        assertEquals(pq.hashLength, leaveRef.size, "a SHA-384 reference")
+        bob.processMessage(leave)
+
+        val join = MlsGroup.externalJoin(alice.groupInfoMessage(), "zara".encodeToByteArray(), capabilities = leaving, selfRemoveProposals = listOf(leave))
+        val references = Commit.decodeTls(TlsReader(join.commitBytes)).proposals.filterIsInstance<ProposalOrRef.Reference>()
+        assertContentEquals(leaveRef, references.single().proposalRef)
+
+        assertIs<ProcessedMessage.AppliedCommit>(alice.processMessage(join.framedCommitBytes))
+        assertIs<ProcessedMessage.AppliedCommit>(bob.processMessage(join.framedCommitBytes))
+        assertTrue(assertIs<ProcessedMessage.AppliedCommit>(carol.processMessage(join.framedCommitBytes)).removedSelf)
+        assertSameEpoch(alice, bob, join.group)
+        assertEquals(3, alice.members().size, "carol left as zara joined")
+        assertEquals("hi", bob.decrypt(join.group.encrypt("hi".encodeToByteArray())).content.decodeToString())
     }
 
     // --- Joining without the tree in-band ---

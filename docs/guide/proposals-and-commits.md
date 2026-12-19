@@ -14,7 +14,10 @@ publish(proposal) // any member may commit it
 ```
 
 Every member that processes the proposal holds it in its pending pool. The
-next `commit()` by any member includes everything pending. The policy's
+next `commit()` by any member includes everything pending that it can
+validly commit. Where pending proposals conflict it picks one: a Remove
+over an Update of the same leaf (RFC 9420 §12.2), and a member's SelfRemove
+over a Remove of it (draft-ietf-mls-extensions §6.3.1). The policy's
 `authorizeProposal` can refuse a proposal on arrival; `authorizeCommit`
 sees the full list before a commit is built or applied.
 
@@ -70,7 +73,9 @@ val group = MlsGroup.create("alice".encodeToByteArray(), policy = hidden)
 
 The four presets are `PURE_PLAINTEXT`, `PURE_CIPHERTEXT`, `MIXED_PLAINTEXT`
 (the default: send public, accept both) and `MIXED_CIPHERTEXT`. Application
-messages are always private, and external commits always public, whatever
-the policy says.
+messages are always private, and external commits and SelfRemove proposals
+always public, whatever the policy says: draft-ietf-mls-extensions §6.3.1
+requires a SelfRemove to travel as a PublicMessage, so one that arrives as a
+PrivateMessage is refused.
 
 Next: [Membership changes](membership.md).
