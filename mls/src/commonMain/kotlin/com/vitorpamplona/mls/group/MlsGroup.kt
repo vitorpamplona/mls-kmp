@@ -460,8 +460,55 @@ public class MlsGroup private constructor(
         val iterator = pathPrivateKeys.entries.iterator()
         while (iterator.hasNext()) {
             val (node, key) = iterator.next()
-            if (node >= BinaryTree.nodeCount(maxOf(tree.leafCount, 1)) || !TreeKem.holdsKeyFor(tree, node, key, suite)) iterator.remove()
+            if (node >= BinaryTree.nodeCount(maxOf(tree.leafCount, 1)) || !holdsPathKey(node, key)) iterator.remove()
         }
+        pathPublicKeys.keys.retainAll(pathPrivateKeys.keys)
+    }
+
+    /**
+     * The public half of each [pathPrivateKeys] entry, so [prunePathKeys] compares bytes instead
+     * of deriving a public key (a whole X-Wing key generation on `0x0020`) for every held key on
+     * every commit. In memory only, never persisted: an entry is good while its node still holds
+     * the very same private key array, and one is derived on first use after a restore.
+     */
+    private val pathPublicKeys: MutableMap<Int, PathPublicKey> = mutableMapOf()
+
+    private class PathPublicKey(
+        val privateKey: ByteArray,
+        val publicKey: ByteArray,
+    )
+
+    /** Records [publicKey] as the public half of [privateKey], held for [node]. */
+    private fun rememberPathPublicKey(
+        node: Int,
+        privateKey: ByteArray,
+        publicKey: ByteArray,
+    ) {
+        pathPublicKeys[node] = PathPublicKey(privateKey, publicKey)
+    }
+
+    /**
+     * Records the public halves of [keys], keys whose public half TreeKEM has just checked
+     * against the one the tree holds at each node (a decrypted UpdatePath, a Welcome's path
+     * secret).
+     */
+    private fun rememberPathPublicKeysFromTree(keys: Map<Int, ByteArray>) {
+        for ((node, privateKey) in keys) {
+            tree.parentEncryptionKeyOf(node)?.let { rememberPathPublicKey(node, privateKey, it) }
+        }
+    }
+
+    /** [TreeKem.holdsKeyFor], with the public half from [pathPublicKeys] when it is known. */
+    private fun holdsPathKey(
+        node: Int,
+        privateKey: ByteArray,
+    ): Boolean {
+        val treeKey = tree.parentEncryptionKeyOf(node) ?: return false
+        if (privateKey.size != suite.kemPrivateKeyLength) return false
+        val publicKey =
+            pathPublicKeys[node]?.takeIf { it.privateKey === privateKey }?.publicKey
+                ?: suite.hpkePublicKey(privateKey).also { rememberPathPublicKey(node, privateKey, it) }
+        return publicKey.contentEquals(treeKey)
     }
 
     /** The private key we hold for [nodeIndex] in the current tree, or null. */
@@ -1335,6 +1382,7 @@ public class MlsGroup private constructor(
                 encryptionPrivateKey = newEncKp.privateKey
                 pathPrivateKeys.clear()
                 pathPrivateKeys.putAll(gen.privateKeysByNode())
+                gen.filteredPath.forEachIndexed { i, node -> rememberPathPublicKey(node, gen.nodeKeys[i].first, gen.nodeKeys[i].second) }
 
                 // RFC 9420 §12.4.2: path secrets are encrypted under the
                 // provisional GroupContext — new epoch, new tree hash, new
@@ -2370,6 +2418,7 @@ public class MlsGroup private constructor(
                         privateKeyFor = ::privateKeyFor,
                     )
                 pathPrivateKeys.putAll(decrypted.nodePrivateKeys)
+                rememberPathPublicKeysFromTree(decrypted.nodePrivateKeys)
                 commitSecret = decrypted.commitSecret
             }
         }
@@ -3590,7 +3639,9 @@ public class MlsGroup private constructor(
             // private keys above that ancestor — our subtree is already merged,
             // so the next commit addresses us there.
             groupSecrets.pathSecret?.let { pathSecret ->
-                joined.pathPrivateKeys.putAll(TreeKem.keysFromWelcomePathSecret(tree, groupInfo.signer, myLeafIndex, pathSecret, suite))
+                val keys = TreeKem.keysFromWelcomePathSecret(tree, groupInfo.signer, myLeafIndex, pathSecret, suite)
+                joined.pathPrivateKeys.putAll(keys)
+                joined.rememberPathPublicKeysFromTree(keys)
             }
             return StagedWelcome(joined, groupInfo.signer, groupSecrets.psks)
         }
@@ -4053,6 +4104,7 @@ public class MlsGroup private constructor(
         policy.validateResultingState(preContext.extensions, proposals, leafIndex, view())
         encryptionPrivateKey = encKp.privateKey
         pathPrivateKeys.putAll(generated.privateKeysByNode())
+        generated.filteredPath.forEachIndexed { i, node -> rememberPathPublicKey(node, generated.nodeKeys[i].first, generated.nodeKeys[i].second) }
 
         val newTreeHash = tree.treeHash(suite)
         val provisional = groupContext.copy(epoch = preContext.epoch + 1, treeHash = newTreeHash).toTlsBytes()
