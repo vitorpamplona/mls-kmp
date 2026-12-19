@@ -14,6 +14,13 @@
   (`MlsGroup.createKeyPackage(identity, MlsCipherSuite.DEFAULT, policy, keyPair)`).
   A call that passes `leafSignatureKeyPair = null` picks a deprecated
   overload: leave the argument out instead.
+- Every HPKE public key a group admits must be one encapsulation accepts
+  (`MlsCipherSuite.isValidHpkePublicKey`): a KeyPackage's `init_key`, every
+  leaf's `encryption_key`, UpdatePath node keys, a joined tree's parent
+  nodes and `external_pub`, which must also be of the group's suite's size.
+  An X25519 key of small order, or an X-Wing key whose ML-KEM half fails the
+  FIPS 203 check, used to be admitted, after which every commit that
+  encrypted to it failed for every member.
 
 ## To the next release
 

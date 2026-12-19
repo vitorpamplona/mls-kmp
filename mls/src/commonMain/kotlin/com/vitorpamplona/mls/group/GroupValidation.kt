@@ -148,6 +148,8 @@ internal object GroupValidation {
             "Invalid LeafNode signature"
         }
 
+        requireValidHpkeKey(suite, leaf.encryptionKey, "LeafNode encryption_key")
+
         val caps = leaf.capabilities
         require(MLS_VERSION in caps.versions) { "LeafNode does not support MLS protocol version 1" }
         require(suite.id in caps.ciphersuites) { "LeafNode does not support ciphersuite 0x${suite.id.toString(16).padStart(4, '0')}" }
@@ -208,6 +210,34 @@ internal object GroupValidation {
     }
 
     /**
+     * [externalPubKey] for a group of [suite]: the bare form only at that
+     * suite's key size, and a key encapsulation accepts.
+     */
+    fun externalPubKey(
+        extensionData: ByteArray,
+        suite: MlsCipherSuite,
+    ): ByteArray {
+        val key =
+            if (extensionData.size == suite.kemPublicKeyLength) {
+                extensionData
+            } else {
+                val reader = TlsReader(extensionData)
+                reader.readOpaqueVarInt().also { reader.requireFullyConsumed("external_pub") }
+            }
+        requireValidHpkeKey(suite, key, "external_pub")
+        return key
+    }
+
+    /** Refuses an HPKE public key [suite]'s encapsulation would refuse ([MlsCipherSuite.isValidHpkePublicKey]). */
+    fun requireValidHpkeKey(
+        suite: MlsCipherSuite,
+        key: ByteArray,
+        what: String,
+    ) {
+        require(suite.isValidHpkePublicKey(key)) { "$what is not a valid HPKE public key of ${suite.name}" }
+    }
+
+    /**
      * Whether [now] (Unix seconds) falls within [leaf]'s lifetime; a leaf
      * without one is not limited. not_before / not_after are uint64: compared
      * unsigned, or a lifetime ending at 2^64-1 ("never") reads as -1.
@@ -231,11 +261,13 @@ internal object GroupValidation {
         require(keyPackage.version == groupContext.version) { "KeyPackage version ${keyPackage.version} doesn't match the group's" }
         require(keyPackage.cipherSuite == groupContext.cipherSuite) { "KeyPackage ciphersuite ${keyPackage.cipherSuite} doesn't match the group's" }
         require(keyPackage.verifySignature()) { "Invalid KeyPackage signature" }
+        val suite = MlsCipherSuite.forId(groupContext.cipherSuite)
+        requireValidHpkeKey(suite, keyPackage.initKey, "KeyPackage init_key")
         require(!keyPackage.initKey.contentEquals(keyPackage.leafNode.encryptionKey)) {
             "KeyPackage init_key equals its leaf's encryption_key"
         }
         validateExtensions(keyPackage.extensions, ExtensionContext.KEY_PACKAGE)
-        validateLeafNode(keyPackage.leafNode, LeafNodeSource.KEY_PACKAGE, groupContext.groupId, null, tree, null, groupContext.extensions, policy, now, suite = MlsCipherSuite.forId(groupContext.cipherSuite))
+        validateLeafNode(keyPackage.leafNode, LeafNodeSource.KEY_PACKAGE, groupContext.groupId, null, tree, null, groupContext.extensions, policy, now, suite = suite)
     }
 
     /**
@@ -255,6 +287,11 @@ internal object GroupValidation {
         require(tree.leafCount > 0) { "ratchet_tree is empty" }
         validateExtensions(groupContext.extensions, ExtensionContext.GROUP_CONTEXT)
         val suite = MlsCipherSuite.forId(groupContext.cipherSuite)
+        // Leaves are checked with the rest of each leaf below.
+        for (parentIdx in tree.parentNodeIndices()) {
+            val parent = (tree.getNode(parentIdx) as? TreeNode.Parent)?.parentNode ?: continue
+            requireValidHpkeKey(suite, parent.encryptionKey, "Parent node $parentIdx encryption_key")
+        }
         require(tree.treeHash(suite).contentEquals(groupContext.treeHash)) { "GroupInfo tree_hash does not match ratchet_tree" }
         MlsGroup.verifyTreeParentHashesForJoin(tree, suite)?.let { reason ->
             throw IllegalStateException("ratchet_tree fails parent_hash validation: $reason")

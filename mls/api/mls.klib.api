@@ -188,6 +188,7 @@ abstract class com.vitorpamplona.mls.crypto/MlsCipherSuite { // com.vitorpamplon
     abstract fun hpkeOpen(kotlin/ByteArray, kotlin/ByteArray, kotlin/ByteArray, kotlin/ByteArray, kotlin/ByteArray): kotlin/ByteArray // com.vitorpamplona.mls.crypto/MlsCipherSuite.hpkeOpen|hpkeOpen(kotlin.ByteArray;kotlin.ByteArray;kotlin.ByteArray;kotlin.ByteArray;kotlin.ByteArray){}[0]
     abstract fun hpkePublicKey(kotlin/ByteArray): kotlin/ByteArray // com.vitorpamplona.mls.crypto/MlsCipherSuite.hpkePublicKey|hpkePublicKey(kotlin.ByteArray){}[0]
     abstract fun hpkeSeal(kotlin/ByteArray, kotlin/ByteArray, kotlin/ByteArray, kotlin/ByteArray): com.vitorpamplona.mls.crypto/HpkeCiphertext // com.vitorpamplona.mls.crypto/MlsCipherSuite.hpkeSeal|hpkeSeal(kotlin.ByteArray;kotlin.ByteArray;kotlin.ByteArray;kotlin.ByteArray){}[0]
+    abstract fun isValidHpkePublicKey(kotlin/ByteArray): kotlin/Boolean // com.vitorpamplona.mls.crypto/MlsCipherSuite.isValidHpkePublicKey|isValidHpkePublicKey(kotlin.ByteArray){}[0]
     abstract fun mac(kotlin/ByteArray, kotlin/ByteArray): kotlin/ByteArray // com.vitorpamplona.mls.crypto/MlsCipherSuite.mac|mac(kotlin.ByteArray;kotlin.ByteArray){}[0]
     abstract fun sign(kotlin/ByteArray, kotlin/ByteArray): kotlin/ByteArray // com.vitorpamplona.mls.crypto/MlsCipherSuite.sign|sign(kotlin.ByteArray;kotlin.ByteArray){}[0]
     abstract fun signaturePublicKey(kotlin/ByteArray): kotlin/ByteArray // com.vitorpamplona.mls.crypto/MlsCipherSuite.signaturePublicKey|signaturePublicKey(kotlin.ByteArray){}[0]

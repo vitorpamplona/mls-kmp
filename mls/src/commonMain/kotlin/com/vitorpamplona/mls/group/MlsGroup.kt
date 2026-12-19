@@ -2492,7 +2492,8 @@ public class MlsGroup private constructor(
 
     /**
      * RFC 9420 §12.4.2: none of the public keys in an UpdatePath may already
-     * appear anywhere in the tree, and they must differ from each other.
+     * appear anywhere in the tree, and they must differ from each other. Each
+     * must also be a key encapsulation accepts.
      */
     private fun requireFreshPathKeys(updatePath: UpdatePath) {
         val inTree = mutableSetOf<String>()
@@ -2503,6 +2504,8 @@ public class MlsGroup private constructor(
                 null -> Unit
             }
         }
+        // The leaf's key is checked with the rest of the leaf (validateLeafNode).
+        for ((i, node) in updatePath.nodes.withIndex()) GroupValidation.requireValidHpkeKey(suite, node.encryptionKey, "UpdatePath node $i encryption_key")
         val keys = listOf(updatePath.leafNode.encryptionKey) + updatePath.nodes.map { it.encryptionKey }
         val seen = mutableSetOf<String>()
         for (key in keys) {
@@ -3887,7 +3890,7 @@ public class MlsGroup private constructor(
             val externalPubData =
                 groupInfo.extensions.find { it.extensionType == EXTERNAL_PUB_EXTENSION_TYPE }?.extensionData
                     ?: throw IllegalArgumentException("GroupInfo missing external_pub extension")
-            val externalPub = GroupValidation.externalPubKey(externalPubData)
+            val externalPub = GroupValidation.externalPubKey(externalPubData, suite)
 
             val sigKp = signingKey?.let { key -> suite.signatureKeyPair(key) } ?: suite.generateSignatureKeyPair()
 

@@ -418,6 +418,13 @@ class MaliciousMemberTest {
             Case("a psk proposal with a short nonce", "psk_nonce") { w -> forgeProposal(w, Proposal.Psk(PreSharedKeyId.External("x".encodeToByteArray(), ByteArray(3)))) },
             Case("a reinit proposal to an older version", "older protocol version") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 0, 1, emptyList())) },
             Case("a reinit proposal to a ciphersuite this engine lacks", "does not implement") { w -> forgeProposal(w, Proposal.ReInit(ByteArray(32), 1, 0x0002, emptyList())) },
+            Case("an add whose key package has a low-order init key", "not a valid HPKE public key") { w -> add(w, keyPackage(edit = { it.copy(initKey = LOW_ORDER_X25519) })) },
+            Case("an add whose leaf has a low-order encryption key", "not a valid HPKE public key") { w -> add(w, keyPackage(leaf = { it.copy(encryptionKey = LOW_ORDER_X25519) })) },
+            Case("an update path with a low-order node key", "not a valid HPKE public key") { w ->
+                val honest = w.alice.stageCommit().also { w.alice.clearPendingCommit() }
+                val path = Commit.decodeTls(TlsReader(honest.commitBytes)).updatePath!!
+                forge(w.alice, inline(), path.copy(nodes = path.nodes.mapIndexed { i, n -> if (i == 0) n.copy(encryptionKey = LOW_ORDER_X25519) else n }))
+            },
             Case("an update proposal that keeps its leaf's encryption key", "Update proposal reuses") { w ->
                 val unsigned = leafOf(w, w.alice).copy(leafNodeSource = LeafNodeSource.UPDATE, lifetime = null, parentHash = null)
                 val leaf = unsigned.copy(signature = MlsCryptoProvider.signWithLabel(w.alice.saveState().signingPrivateKey, "LeafNodeTBS", unsigned.encodeTbs(w.alice.groupId, w.alice.leafIndex)))
@@ -486,5 +493,8 @@ class MaliciousMemberTest {
     private companion object {
         /** A credential type no default leaf lists. */
         const val OTHER_CREDENTIAL = 0xF0F1
+
+        /** u = 0, the X25519 point of order 2: every Diffie-Hellman with it is all zeros (RFC 7748 §6.1). */
+        val LOW_ORDER_X25519 = ByteArray(32)
     }
 }

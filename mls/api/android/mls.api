@@ -195,6 +195,7 @@ public abstract class com/vitorpamplona/mls/crypto/MlsCipherSuite {
 	public abstract fun hpkePublicKey ([B)[B
 	public abstract fun hpkeSeal ([B[B[B[B)Lcom/vitorpamplona/mls/crypto/HpkeCiphertext;
 	public abstract fun isPostQuantum ()Z
+	public abstract fun isValidHpkePublicKey ([B)Z
 	public abstract fun mac ([B[B)[B
 	public final fun randomBytes (I)[B
 	public fun refHash (Ljava/lang/String;[B)[B

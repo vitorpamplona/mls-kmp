@@ -32,6 +32,7 @@ import com.vitorpamplona.crypto.mldsa.MlDsa44
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.crypto.sha2.sha384
+import com.vitorpamplona.crypto.xwing.XWing
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.crypto.hpke.Hpke as GenericHpke
 
@@ -211,6 +212,18 @@ public abstract class MlsCipherSuite internal constructor(
     ): Boolean = verify(verificationKey, signContent(label, content), signature)
 
     // --- HPKE ---
+
+    /**
+     * Whether [publicKey] is an HPKE public key of this suite that encapsulation accepts: the
+     * KEM's size, and for X25519 not a point of small order, whose Diffie-Hellman output is all
+     * zeros (RFC 7748 §6.1, which RFC 9180 §7.1.4 makes the sender abort on); for X-Wing, an
+     * ML-KEM-768 half that passes the FIPS 203 §7.2 modulus check and an X25519 half that is not
+     * of small order. The engine refuses any other key where it enters a group (a KeyPackage's
+     * `init_key`, a leaf's `encryption_key`, an UpdatePath's node keys, a joined tree's nodes,
+     * `external_pub`): once admitted, every commit that encrypts to it would fail, for every
+     * member, until it was removed.
+     */
+    public abstract fun isValidHpkePublicKey(publicKey: ByteArray): Boolean
 
     public abstract fun generateHpkeKeyPair(): HpkeKeyPair
 
@@ -451,6 +464,8 @@ private object Suite0001 : MlsCipherSuite(0x0001, "MLS_128_DHKEMX25519_AES128GCM
         signature: ByteArray,
     ): Boolean = MlsCryptoProvider.verifyWithLabel(verificationKey, label, content, signature)
 
+    override fun isValidHpkePublicKey(publicKey: ByteArray): Boolean = SmallOrderX25519.isValidPublicKey(publicKey)
+
     override fun generateHpkeKeyPair(): HpkeKeyPair =
         com.vitorpamplona.crypto.curve25519.X25519
             .generateKeyPair()
@@ -509,6 +524,37 @@ private object Suite0001 : MlsCipherSuite(0x0001, "MLS_128_DHKEMX25519_AES128GCM
         kemOutput: ByteArray,
         ciphertext: ByteArray,
     ): ByteArray = MlsCryptoProvider.decryptWithLabel(privateKey, label, context, kemOutput, ciphertext)
+}
+
+/**
+ * The X25519 public keys whose Diffie-Hellman output is all zeros for every private key: the
+ * points of small order on the curve and its twist, u = 0, 1, p - 1 and the two of order 8, plus
+ * the encodings of 0 and 1 at or above p (u + p for the others is at least 2^255). RFC 7748 §5
+ * ignores the top bit, so it is masked before comparing. libsodium refuses the same seven.
+ * crypto-kmp's [com.vitorpamplona.crypto.curve25519.X25519.dh] throws on exactly these, after a
+ * scalar multiplication this table avoids.
+ */
+internal object SmallOrderX25519 {
+    val ENCODINGS: List<ByteArray> =
+        listOf(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ).map { hex -> ByteArray(32) { i -> hex.substring(2 * i, 2 * i + 2).toInt(16).toByte() } }
+
+    /** 32 bytes, and not one of [ENCODINGS] once the top bit is cleared. Public data: not constant time. */
+    fun isValidPublicKey(publicKey: ByteArray): Boolean {
+        if (publicKey.size != 32) return false
+        return ENCODINGS.none { bad ->
+            var same = true
+            for (i in 0 until 31) if (bad[i] != publicKey[i]) same = false
+            same && bad[31].toInt() == (publicKey[31].toInt() and 0x7F)
+        }
+    }
 }
 
 /** The hash and KDF of a composed suite. */
@@ -689,6 +735,13 @@ internal open class ComposedSuite(
                     }
                 }
             }
+        }
+
+    override fun isValidHpkePublicKey(publicKey: ByteArray): Boolean =
+        when (kem) {
+            null -> false
+            HpkeKem.DHKEM_X25519_HKDF_SHA256 -> SmallOrderX25519.isValidPublicKey(publicKey)
+            HpkeKem.XWING -> XWing.isValidPublicKey(publicKey)
         }
 
     override fun generateHpkeKeyPair(): HpkeKeyPair = requireHpke().generateKeyPair().let { (sk, pk) -> HpkeKeyPair(sk, pk) }
