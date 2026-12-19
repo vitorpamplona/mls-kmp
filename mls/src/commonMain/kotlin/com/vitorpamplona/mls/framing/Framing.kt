@@ -24,6 +24,7 @@ import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsSerializable
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.crypto.MlsCipherSuite
+import com.vitorpamplona.mls.crypto.PreparedSigningKey
 import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.Proposal
 import com.vitorpamplona.mls.schedule.KeyNonceGeneration
@@ -163,6 +164,14 @@ public object Framing {
         signature: ByteArray,
         suite: MlsCipherSuite = MlsCipherSuite.DEFAULT,
     ): Boolean = suite.verifyWithLabel(verificationKey, "FramedContentTBS", tbs(wireFormat, content, groupContext), signature)
+
+    /** [sign] with a key prepared once for many signatures. */
+    internal fun sign(
+        signer: PreparedSigningKey,
+        wireFormat: WireFormat,
+        content: FramedContent,
+        groupContext: ByteArray?,
+    ): ByteArray = signer.signWithLabel("FramedContentTBS", tbs(wireFormat, content, groupContext))
 
     /** FramedContentAuthData: the signature, plus the confirmation tag for a commit. */
     public fun encodeAuthData(

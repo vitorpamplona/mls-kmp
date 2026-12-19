@@ -210,6 +210,9 @@ public abstract class MlsCipherSuite internal constructor(
         signature: ByteArray,
     ): Boolean = verify(verificationKey, signContent(label, content), signature)
 
+    /** [privateKey] made ready to sign many times: see [PreparedSigningKey]. */
+    internal open fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = PreparedSigningKey(privateKey, this)
+
     // --- HPKE ---
 
     public abstract fun generateHpkeKeyPair(): HpkeKeyPair
@@ -326,7 +329,7 @@ public abstract class MlsCipherSuite internal constructor(
          */
         internal val TEST_ONLY_SHA384_AES256GCM_NO_KEM: MlsCipherSuite get() = Suite0007HashOnly
 
-        private fun signContent(
+        internal fun signContent(
             label: String,
             content: ByteArray,
         ): ByteArray {
@@ -576,6 +579,8 @@ internal open class ComposedSuite(
 
     private fun requireSignature(): SuiteSignature = signature ?: throw UnsupportedOperationException("$name has no signature scheme")
 
+    override fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = if (requireSignature() == SuiteSignature.ML_DSA_44) MlDsa44SigningKey(privateKey, this) else super.prepareSigningKey(privateKey)
+
     override fun hash(data: ByteArray): ByteArray = suiteHash.digest(data)
 
     override fun hkdfExtract(
@@ -729,6 +734,37 @@ internal open class ComposedSuite(
         exporterContext: ByteArray,
         length: Int,
     ): ByteArray = requireHpke().setupReceiver(kemOutput, privateKey, info).export(exporterContext, length)
+}
+
+/**
+ * An ML-DSA-44 seed expanded once: [MlsCipherSuite.sign] expands it on every signature, which is
+ * more than half the cost of one. Holds the expanded secret (about 28 KiB once it has signed)
+ * until [wipe].
+ */
+private class MlDsa44SigningKey(
+    seed: ByteArray,
+    suite: MlsCipherSuite,
+) : PreparedSigningKey(seed, suite) {
+    private val expanded: MlDsa44.PrivateKey
+    override val publicKey: ByteArray
+
+    init {
+        val kp = MlDsa44.keyPairFromSeed(seed)
+        try {
+            expanded = MlDsa44.PrivateKey.fromBytes(kp.privateKey)
+            publicKey = kp.publicKey
+        } finally {
+            kp.privateKey.fill(0)
+            kp.seed.fill(0)
+        }
+    }
+
+    override fun signWithLabel(
+        label: String,
+        content: ByteArray,
+    ): ByteArray = MlDsa44.sign(expanded, MlsCipherSuite.signContent(label, content))
+
+    override fun wipe() = expanded.wipe()
 }
 
 /** `0x0020`, draft-ietf-mls-pq-ciphersuites. */

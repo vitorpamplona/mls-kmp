@@ -27,6 +27,8 @@ import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentsList
 import com.vitorpamplona.mls.crypto.MlsCipherSuite
+import com.vitorpamplona.mls.crypto.PreparedSigningKey
+import com.vitorpamplona.mls.crypto.SignatureKeyCache
 import com.vitorpamplona.mls.crypto.SignatureKeyPair
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
@@ -218,6 +220,13 @@ public class MlsGroup private constructor(
 
     /** Set when a commit removed our leaf; the slot may since hold another member. */
     private var removedFromGroup: Boolean = false
+
+    /**
+     * Our signing key expanded once (ML-DSA-44 expands its seed on every signature otherwise).
+     * In memory only, never persisted: it follows [signingPrivateKey] by identity, so a rotation
+     * or a restore replaces it.
+     */
+    private val signatureKeys = SignatureKeyCache()
 
     /**
      * The read-only projection this group hands to its [MlsGroupPolicy].
@@ -1362,11 +1371,12 @@ public class MlsGroup private constructor(
                 val newLeaf =
                     buildLeafNode(
                         encryptionKey = newEncKp.publicKey,
-                        signatureKey = suite.signaturePublicKey(effectiveSigningKey),
+                        signatureKey = signatureKeys.signer(suite, effectiveSigningKey).publicKey,
                         identity = ByteArray(0),
                         credential = previousLeaf.credential,
                         source = LeafNodeSource.COMMIT,
                         signingKey = effectiveSigningKey,
+                        signer = signatureKeys.signer(suite, effectiveSigningKey),
                         groupId = groupId,
                         leafIndex = myLeafIndex,
                         parentHash = leafParentHash,
@@ -1414,7 +1424,7 @@ public class MlsGroup private constructor(
                 body = commitBytes,
             )
         // The signature is part of the transcript hash, so sign first.
-        val signature = Framing.sign(preSigningKey, wireFormat, content, preContextBytes, suite)
+        val signature = Framing.sign(signatureKeys.signer(suite, preSigningKey), wireFormat, content, preContextBytes)
         val confirmedTranscriptHash =
             suite.hash(interimTranscriptHash + Framing.confirmedTranscriptHashInput(wireFormat, content, signature))
 
@@ -1828,7 +1838,7 @@ public class MlsGroup private constructor(
         val keyNonce = secretTree.nextApplicationKeyNonce(myLeafIndex)
         sentKeys[keyNonce.generation] = keyNonce
         val content = ownContent(ContentType.APPLICATION, plaintext, authenticatedData)
-        val signature = Framing.sign(signingPrivateKey, WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes(), suite)
+        val signature = Framing.sign(signatureKeys.signer(suite, signingPrivateKey), WireFormat.PRIVATE_MESSAGE, content, groupContext.toTlsBytes())
         val message = PrivateMessageCodec.seal(content, signature, null, keyNonce, epochSecrets.senderDataSecret, paddingLength, suite = suite)
         return MlsMessage.fromPrivateMessage(message).toTlsBytes()
     }
@@ -1875,7 +1885,7 @@ public class MlsGroup private constructor(
 
         val contextBytes = groupContext.toTlsBytes()
         val content = ownContent(ContentType.PROPOSAL, proposal.toTlsBytes(), authenticatedData)
-        val signature = Framing.sign(signingPrivateKey, wireFormat, content, contextBytes, suite)
+        val signature = Framing.sign(signatureKeys.signer(suite, signingPrivateKey), wireFormat, content, contextBytes)
         val messageBytes =
             when (wireFormat) {
                 WireFormat.PRIVATE_MESSAGE -> {
@@ -2743,7 +2753,7 @@ public class MlsGroup private constructor(
                 signer = myLeafIndex,
                 signature = ByteArray(0),
             )
-        return unsigned.copy(signature = suite.signWithLabel(signingPrivateKey, "GroupInfoTBS", unsigned.encodeTbs()))
+        return unsigned.copy(signature = signatureKeys.signer(suite, signingPrivateKey).signWithLabel("GroupInfoTBS", unsigned.encodeTbs()))
     }
 
     private fun exportTreeBytesInternal(): ByteArray {
@@ -3993,6 +4003,8 @@ public class MlsGroup private constructor(
             /** The leaf's credential; a BasicCredential of [identity] when null. */
             credential: Credential? = null,
             suite: MlsCipherSuite,
+            /** [signingKey] prepared, when the group holds it so. */
+            signer: PreparedSigningKey? = null,
         ): LeafNode {
             val unsigned =
                 LeafNode(
@@ -4026,7 +4038,7 @@ public class MlsGroup private constructor(
                 )
 
             val tbs = unsigned.encodeTbs(groupId, leafIndex)
-            val signature = suite.signWithLabel(signingKey, "LeafNodeTBS", tbs)
+            val signature = signer?.signWithLabel("LeafNodeTBS", tbs) ?: suite.signWithLabel(signingKey, "LeafNodeTBS", tbs)
 
             return unsigned.copy(signature = signature)
         }
