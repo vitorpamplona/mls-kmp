@@ -29,6 +29,7 @@ import com.vitorpamplona.crypto.hpke.HpkeKem
 import com.vitorpamplona.crypto.kdf.Hkdf
 import com.vitorpamplona.crypto.mac.MacInstance
 import com.vitorpamplona.crypto.mldsa.MlDsa44
+import com.vitorpamplona.crypto.mlkem.MlKem768
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.crypto.sha2.sha384
@@ -804,9 +805,21 @@ internal open class ComposedSuite(
 
     override fun isValidHpkePublicKey(publicKey: ByteArray): Boolean =
         when (kem) {
-            null -> false
-            HpkeKem.DHKEM_X25519_HKDF_SHA256 -> SmallOrderX25519.isValidPublicKey(publicKey)
-            HpkeKem.XWING -> XWing.isValidPublicKey(publicKey)
+            null -> {
+                false
+            }
+
+            HpkeKem.DHKEM_X25519_HKDF_SHA256 -> {
+                SmallOrderX25519.isValidPublicKey(publicKey)
+            }
+
+            // XWing.isValidPublicKey's verdict, with the X25519 half looked up in the small-order
+            // table instead of multiplied out: 90 us a key was most of a large join's validation.
+            HpkeKem.XWING -> {
+                publicKey.size == kemPublicKeyLength &&
+                    MlKem768.isValidEncapsulationKey(publicKey.copyOfRange(0, MlKem768.ENCAPSULATION_KEY_SIZE)) &&
+                    SmallOrderX25519.isValidPublicKey(publicKey.copyOfRange(MlKem768.ENCAPSULATION_KEY_SIZE, publicKey.size))
+            }
         }
 
     override fun generateHpkeKeyPair(): HpkeKeyPair = requireHpke().generateKeyPair().let { (sk, pk) -> HpkeKeyPair(sk, pk) }

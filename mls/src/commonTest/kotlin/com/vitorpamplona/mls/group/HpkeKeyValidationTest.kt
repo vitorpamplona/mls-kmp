@@ -23,6 +23,7 @@ package com.vitorpamplona.mls.group
 import com.vitorpamplona.crypto.curve25519.X25519
 import com.vitorpamplona.crypto.xwing.XWing
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.crypto.SmallOrderX25519
 import com.vitorpamplona.mls.framing.ContentType
@@ -107,6 +108,26 @@ class HpkeKeyValidationTest {
             X25519.dh(probe, u)
             assertTrue(classic.isValidHpkePublicKey(u), "the top bit is ignored (RFC 7748 §5)")
         }
+        // The only other encodings left once the top bit is masked: p - 1 to 2^255 - 1, the
+        // non-canonical ones among them. Only p - 1 (order 2), p (0) and p + 1 (1) are refused.
+        for (k in -1..18) {
+            val u = ByteArray(32) { 0xFF.toByte() }.also { it[31] = 0x7F }
+            val low = 0xED + k // p = 2^255 - 19 ends in 0xed
+            u[0] = low.toByte()
+            val refusedByDh = runCatching { X25519.dh(probe, u) }.isFailure
+            assertEquals(refusedByDh, !classic.isValidHpkePublicKey(u), "p + $k")
+            assertEquals(k in -1..1, refusedByDh, "p + $k")
+        }
+    }
+
+    /** 0x0020's check gives XWing.isValidPublicKey's verdict, without its scalar multiplication. */
+    @Test
+    fun theXWingCheckAgreesWithCryptoKmp() {
+        val keys =
+            List(16) { pq.generateHpkeKeyPair().publicKey } +
+                SmallOrderX25519.ENCODINGS.map { u -> pq.generateHpkeKeyPair().publicKey.also { u.copyInto(it, it.size - 32) } } +
+                listOf(badKey(pq), ByteArray(1216), ByteArray(1215), ByteArray(1217))
+        for (k in keys) assertEquals(XWing.isValidPublicKey(k), pq.isValidHpkePublicKey(k))
     }
 
     private class World(
@@ -286,8 +307,7 @@ class HpkeKeyValidationTest {
             val wrapped =
                 withExternalPub(
                     w,
-                    com.vitorpamplona.mls.codec
-                        .TlsWriter()
+                    TlsWriter()
                         .apply { putOpaqueVarInt(badKey(suite)) }
                         .toByteArray(),
                 )
