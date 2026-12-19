@@ -233,6 +233,15 @@ public abstract class MlsCipherSuite internal constructor(
         signature: ByteArray,
     ): Boolean = verify(verificationKey, signContent(label, content), signature)
 
+    /** [privateKey] made ready to sign many times: see [PreparedSigningKey]. */
+    internal open fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = PreparedSigningKey(privateKey, this)
+
+    /** Whether [prepareVerificationKey] parses anything; false where verify takes the bytes as they are. */
+    internal open val preparesVerificationKeys: Boolean get() = false
+
+    /** [publicKey] parsed once for many [verifyWithLabel]s; null where nothing is parsed, or the key is malformed. */
+    internal open fun prepareVerificationKey(publicKey: ByteArray): PreparedVerificationKey? = null
+
     // --- HPKE ---
 
     /**
@@ -365,7 +374,7 @@ public abstract class MlsCipherSuite internal constructor(
          */
         internal val TEST_ONLY_SHA384_AES256GCM_NO_KEM: MlsCipherSuite get() = Suite0007HashOnly
 
-        private fun signContent(
+        internal fun signContent(
             label: String,
             content: ByteArray,
         ): ByteArray {
@@ -674,6 +683,26 @@ internal open class ComposedSuite(
 
     private fun requireSignature(): SuiteSignature = signature ?: throw UnsupportedOperationException("$name has no signature scheme")
 
+    override fun prepareSigningKey(privateKey: ByteArray): PreparedSigningKey = if (requireSignature() == SuiteSignature.ML_DSA_44) MlDsa44SigningKey(privateKey, this) else super.prepareSigningKey(privateKey)
+
+    override val preparesVerificationKeys: Boolean get() = signature == SuiteSignature.ML_DSA_44
+
+    override fun prepareVerificationKey(publicKey: ByteArray): PreparedVerificationKey? {
+        if (signature != SuiteSignature.ML_DSA_44 || publicKey.size != MlDsa44.PUBLIC_KEY_SIZE) return null
+        val parsed = MlDsa44.PublicKey.fromBytes(publicKey)
+        return PreparedVerificationKey { label, content, sig ->
+            if (sig.size != MlDsa44.SIGNATURE_SIZE) {
+                false
+            } else {
+                try {
+                    MlDsa44.verify(parsed, signContent(label, content), sig)
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
+        }
+    }
+
     override fun hash(data: ByteArray): ByteArray = suiteHash.digest(data)
 
     override fun hkdfExtract(
@@ -860,6 +889,37 @@ internal open class ComposedSuite(
         exporterContext: ByteArray,
         length: Int,
     ): ByteArray = requireHpke().setupReceiver(kemOutput, privateKey, info).export(exporterContext, length)
+}
+
+/**
+ * An ML-DSA-44 seed expanded once: [MlsCipherSuite.sign] expands it on every signature, which is
+ * more than half the cost of one. Holds the expanded secret (about 28 KiB once it has signed)
+ * until [wipe].
+ */
+private class MlDsa44SigningKey(
+    seed: ByteArray,
+    suite: MlsCipherSuite,
+) : PreparedSigningKey(seed, suite) {
+    private val expanded: MlDsa44.PrivateKey
+    override val publicKey: ByteArray
+
+    init {
+        val kp = MlDsa44.keyPairFromSeed(seed)
+        try {
+            expanded = MlDsa44.PrivateKey.fromBytes(kp.privateKey)
+            publicKey = kp.publicKey
+        } finally {
+            kp.privateKey.fill(0)
+            kp.seed.fill(0)
+        }
+    }
+
+    override fun signWithLabel(
+        label: String,
+        content: ByteArray,
+    ): ByteArray = MlDsa44.sign(expanded, MlsCipherSuite.signContent(label, content))
+
+    override fun wipe() = expanded.wipe()
 }
 
 /** `0x0020`, draft-ietf-mls-pq-ciphersuites. */

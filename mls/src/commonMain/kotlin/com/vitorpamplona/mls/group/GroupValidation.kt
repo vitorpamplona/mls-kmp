@@ -22,6 +22,7 @@ package com.vitorpamplona.mls.group
 
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.crypto.MlsCipherSuite
+import com.vitorpamplona.mls.crypto.SignatureKeyCache
 import com.vitorpamplona.mls.messages.GroupContext
 import com.vitorpamplona.mls.messages.MlsKeyPackage
 import com.vitorpamplona.mls.tree.BinaryTree
@@ -129,6 +130,8 @@ internal object GroupValidation {
         againstMembers: Boolean = true,
         /** The group's ciphersuite: the leaf is signed under it and must list it. */
         suite: MlsCipherSuite,
+        /** The group's parsed verification keys, when it has them. */
+        signatureKeys: SignatureKeyCache? = null,
     ) {
         policy.validateCredential(leaf.credential, leaf.signatureKey)
 
@@ -144,7 +147,10 @@ internal object GroupValidation {
             } else {
                 leaf.encodeTbs(groupId, requireNotNull(leafIndex) { "an ${leaf.leafNodeSource} leaf is signed for a leaf index" })
             }
-        require(suite.verifyWithLabel(leaf.signatureKey, "LeafNodeTBS", tbs, leaf.signature)) {
+        val signed =
+            signatureKeys?.verifyWithLabel(suite, leaf.signatureKey, "LeafNodeTBS", tbs, leaf.signature)
+                ?: suite.verifyWithLabel(leaf.signatureKey, "LeafNodeTBS", tbs, leaf.signature)
+        require(signed) {
             "Invalid LeafNode signature"
         }
 
