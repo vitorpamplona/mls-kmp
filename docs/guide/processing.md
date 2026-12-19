@@ -34,7 +34,9 @@ can process everything the server sends without filtering. An application
 message's key and nonce are deleted as soon as it is encrypted (RFC 9420
 §9.2), so its echo is recognized by its bytes, in the epoch it was sent and
 by the group object that sent it: after a restart, or once a commit moves
-the group on, your own echo is refused and should be dropped.
+the group on, your own echo is refused and should be dropped. The group keeps
+the plaintexts for that, at most 10,000 of them and 16 MiB in all, forgetting
+the oldest first, so the echo of an old or very large message is refused too.
 
 ## Errors
 

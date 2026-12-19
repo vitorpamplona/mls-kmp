@@ -249,6 +249,24 @@ class RfcFlowsTest {
         )
     }
 
+    /**
+     * The plaintexts kept for our echoes are bounded in bytes (16 MiB), not
+     * only in count: past it the oldest is forgotten, and its echo is refused
+     * as a stale generation, while the newer ones still come back.
+     */
+    @Test
+    fun theOwnEchoCacheForgetsTheOldestPastItsByteBudget() {
+        val t = trio()
+        val sixMiB = 6 * 1024 * 1024
+        val sent = (1..3).map { n -> t.bob.encrypt(ByteArray(sixMiB) { n.toByte() }) }
+        assertFailsWith<StaleGenerationException> { t.bob.processMessage(sent[0]) }
+        for ((i, message) in sent.withIndex().drop(1)) {
+            val echo = assertIs<ProcessedMessage.Application>(t.bob.processMessage(message)).message
+            assertEquals(sixMiB, echo.content.size)
+            assertEquals((i + 1).toByte(), echo.content.first())
+        }
+    }
+
     @Test
     fun ownUpdateIsFoldedIntoTheUpdatePath() {
         val t = trio()

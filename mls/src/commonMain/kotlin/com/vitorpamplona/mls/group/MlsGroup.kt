@@ -528,6 +528,7 @@ public class MlsGroup private constructor(
         retainedEpochs.addAll(s.retainedEpochs)
         sentApplicationMessages.clear()
         sentApplicationMessages.putAll(s.sentApplicationMessages)
+        sentApplicationBytes = s.sentApplicationMessages.values.sumOf { it.size }
         pendingSigningKey = s.pendingSigningKey
         pendingEncryptionKey = s.pendingEncryptionKey
         pathPrivateKeys.clear()
@@ -1409,7 +1410,7 @@ public class MlsGroup private constructor(
         pendingLeafAdvertisement = null
         pendingUpdateKeys.clear()
         pendingProposals.clear()
-        sentApplicationMessages.clear()
+        forgetSentApplicationMessages()
         applied.reInit?.let { reInitPending = it }
 
         return CommitResult(
@@ -1786,8 +1787,7 @@ public class MlsGroup private constructor(
         keyNonce.key.fill(0)
         keyNonce.nonce.fill(0)
         val messageBytes = MlsMessage.fromPrivateMessage(message).toTlsBytes()
-        if (sentApplicationMessages.size >= MAX_SENT_APPLICATION_MESSAGES) sentApplicationMessages.remove(sentApplicationMessages.keys.first())
-        sentApplicationMessages[Hex.encode(MlsCryptoProvider.hash(messageBytes))] = SentApplicationMessage(plaintext.copyOf(), authenticatedData.copyOf())
+        rememberSentApplicationMessage(messageBytes, SentApplicationMessage(plaintext.copyOf(), authenticatedData.copyOf()))
         return messageBytes
     }
 
@@ -1795,20 +1795,53 @@ public class MlsGroup private constructor(
     private class SentApplicationMessage(
         val plaintext: ByteArray,
         val authenticatedData: ByteArray,
-    )
+    ) {
+        /** What keeping it costs, counted against [MAX_SENT_APPLICATION_BYTES]. */
+        val size: Long get() = plaintext.size.toLong() + authenticatedData.size
+    }
 
     /**
      * Our own application messages of this epoch, by hash, oldest first. We
      * cannot decrypt them again: their key and nonce were deleted once used
      * (RFC 9420 §9.2). An echo is recognised by its bytes, as our proposals'
      * are, and gives back the plaintext we sent.
+     *
+     * Bounded by count ([MAX_SENT_APPLICATION_MESSAGES]) and by the bytes it
+     * holds ([MAX_SENT_APPLICATION_BYTES]): the oldest are forgotten first,
+     * and their echo is then refused like any other stale generation.
      */
     private val sentApplicationMessages = mutableMapOf<String, SentApplicationMessage>()
+
+    /** The plaintext and authenticated-data bytes [sentApplicationMessages] holds. */
+    private var sentApplicationBytes = 0L
+
+    private fun rememberSentApplicationMessage(
+        messageBytes: ByteArray,
+        sent: SentApplicationMessage,
+    ) {
+        // One message larger than the whole budget is not kept: its echo is refused.
+        if (sent.size > MAX_SENT_APPLICATION_BYTES) return
+        while (sentApplicationMessages.isNotEmpty() &&
+            (sentApplicationMessages.size >= MAX_SENT_APPLICATION_MESSAGES || sentApplicationBytes + sent.size > MAX_SENT_APPLICATION_BYTES)
+        ) {
+            val oldest = sentApplicationMessages.keys.first()
+            sentApplicationBytes -= sentApplicationMessages.remove(oldest)!!.size
+        }
+        sentApplicationMessages[Hex.encode(MlsCryptoProvider.hash(messageBytes))] = sent
+        sentApplicationBytes += sent.size
+    }
+
+    private fun forgetSentApplicationMessages() {
+        sentApplicationMessages.clear()
+        sentApplicationBytes = 0L
+    }
 
     /** What we sent in [messageBytes], forgotten once returned, if it is one of our application messages of this epoch. */
     private fun ownApplicationEcho(messageBytes: ByteArray): SentApplicationMessage? {
         if (sentApplicationMessages.isEmpty()) return null
-        return sentApplicationMessages.remove(Hex.encode(MlsCryptoProvider.hash(messageBytes)))
+        val sent = sentApplicationMessages.remove(Hex.encode(MlsCryptoProvider.hash(messageBytes))) ?: return null
+        sentApplicationBytes -= sent.size
+        return sent
     }
 
     private fun ownContent(
@@ -2429,7 +2462,7 @@ public class MlsGroup private constructor(
             // The tree we keep shows the commit that took us out; nothing else follows.
             removedFromGroup = true
             pendingProposals.clear()
-            sentApplicationMessages.clear()
+            forgetSentApplicationMessages()
             pendingCommit = null
             return
         }
@@ -2468,7 +2501,7 @@ public class MlsGroup private constructor(
         applied.reInit?.let { reInitPending = it }
         pendingProposals.clear()
         pendingUpdateKeys.clear()
-        sentApplicationMessages.clear()
+        forgetSentApplicationMessages()
         pendingCommit = null
     }
 
@@ -3062,6 +3095,9 @@ public class MlsGroup private constructor(
 
     public companion object {
         private const val MAX_SENT_APPLICATION_MESSAGES = 10_000
+
+        /** Plaintext and authenticated-data bytes kept for our own echoes: as much as one message of the default size cap. */
+        private const val MAX_SENT_APPLICATION_BYTES: Long = 16L * 1024 * 1024
         private const val MAX_SENT_PROPOSAL_MESSAGES = 256
 
         /** draft-ietf-mls-extensions-11 §6.3.1, for a SelfRemove in any other wire format. */
