@@ -1,19 +1,19 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 android-minSdk = "26"
 android-compileSdk = "37"
 mavenPublish = "0.37.0"
 spotless = "8.12.0"
-kotlinxSerialization = "1.12.0"
+kotlinxSerialization = "1.13.0"
 # SHA, HMAC, HKDF, AES-GCM, X25519, Ed25519 and secure random: vitorpamplona/crypto-kmp.
 # From Nostr + Blossom (settings.gradle.kts). 2.1.2 is the first release on both Maven Central and
 # Nostr with the same files, so a release built on it resolves from either; it has 2.1.1's sources.
 cryptoKmp = "2.2.0"
 # The mlswg interop test-runner client (interop-client/, JVM only, never published).
-grpc = "1.71.0"
-protobuf = "4.29.3"
-protobufPlugin = "0.9.5"
+grpc = "1.86.0"
+protobuf = "4.37.1"
+protobufPlugin = "0.10.1"
 
 [libraries]
 crypto = { module = "com.vitorpamplona.crypto:crypto", version.ref = "cryptoKmp" }

@@ -162,11 +162,11 @@ class AuditRegressionTest {
             }
             val leaveRef =
                 if (removeFirst) {
-                    remove()
+                    val _ = remove()
                     assertIs<ProcessedMessage.StagedProposal>(t.bob.processMessage(leave())).proposalRef
                 } else {
                     val ref = assertIs<ProcessedMessage.StagedProposal>(t.bob.processMessage(leave())).proposalRef
-                    remove()
+                    val _ = remove()
                     ref
                 }
             val commit = t.bob.commit()
