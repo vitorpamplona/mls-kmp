@@ -242,6 +242,8 @@ public class MlsGroup private constructor(
             capabilitiesAt = { tree.getLeaf(it)?.capabilities },
             leafAt = { tree.getLeaf(it) },
             cipherSuite = groupContext.cipherSuite,
+            groupId = groupContext.groupId,
+            epoch = groupContext.epoch,
         )
 
     /**
@@ -3862,6 +3864,8 @@ public class MlsGroup private constructor(
                     capabilitiesAt = { tree.getLeaf(it)?.capabilities },
                     leafAt = { tree.getLeaf(it) },
                     cipherSuite = groupContext.cipherSuite,
+                    groupId = groupContext.groupId,
+                    epoch = groupContext.epoch,
                 ),
                 groupInfo.signer,
                 groupInfo.extensions,

@@ -519,8 +519,11 @@ public final class com/vitorpamplona/mls/group/GroupView {
 	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;I)V
+	public fun <init> (Ljava/util/List;IILkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;I[BJ)V
 	public final fun getCipherSuite ()I
+	public final fun getEpoch ()J
 	public final fun getExtensions ()Ljava/util/List;
+	public final fun getGroupId ()[B
 	public final fun getLeafCount ()I
 	public final fun getMyLeafIndex ()I
 	public final fun leafCapabilities (I)Lcom/vitorpamplona/mls/tree/Capabilities;

@@ -54,6 +54,9 @@
   `hasUpdatePath`, which the engine now calls for every commit, local and
   inbound; by default it calls the three-argument one, so a policy that
   overrides only that one keeps working.
+- `GroupView` carries the group's `groupId` and its `epoch` before the commit, so a policy can
+  check a ReInit's successor against the group it leaves. The constructor without them stays;
+  a view built through it has an empty id and epoch -1.
 - **New:** `PublicGroup`, `MlsGroup.stageWelcome` and `StagedWelcome`,
   `MlsGroupPolicy.wireFormatPolicy`, `recoverForkByReadding`, `reboot`,
   and the companion `MlsGroup.createKeyPackage(identity, policy)`.

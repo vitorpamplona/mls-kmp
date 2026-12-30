@@ -174,4 +174,28 @@ class ReInitSuccessorCreatorTest {
         bob.processFramedCommit(alice.commit(pathWhenOptional = false).framedCommitBytes)
         assertTrue(bob.reInitPending != null)
     }
+
+    private class SeenViews : MlsGroupPolicy {
+        val seen = mutableListOf<Pair<ByteArray, Long>>()
+
+        override fun authorizeCommit(
+            group: GroupView,
+            proposals: List<PendingProposal>,
+            committerLeafIndex: Int,
+        ) {
+            seen.add(group.groupId to group.epoch)
+        }
+    }
+
+    @Test
+    fun thePolicySeesTheGroupIdAndTheEpochBeforeTheCommit() {
+        val policy = SeenViews()
+        val alice = MlsGroup.create("alice".encodeToByteArray(), policy = policy)
+        val b0 = MlsGroup.createKeyPackage("bob".encodeToByteArray())
+        alice.addMember(b0.keyPackage.toTlsBytes())
+        alice.commit()
+        assertEquals(2, policy.seen.size)
+        assertTrue(policy.seen.all { it.first.contentEquals(alice.groupId) })
+        assertEquals(listOf(0L, 1L), policy.seen.map { it.second })
+    }
 }

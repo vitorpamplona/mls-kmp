@@ -352,7 +352,29 @@ public class GroupView(
     private val leafAt: (Int) -> LeafNode?,
     /** The group's ciphersuite id (RFC 9420 §5.1), which a leaf's per-suite data is checked under. */
     public val cipherSuite: Int,
+    groupId: ByteArray,
+    /**
+     * The group's epoch *before* the commit under consideration, or -1 for a view built by a caller
+     * that predates it. A ReInit's successor names the epoch the ReInit commit creates (this + 1).
+     */
+    public val epoch: Long,
 ) {
+    private val groupIdBytes: ByteArray = groupId.copyOf()
+
+    /** The group's id (RFC 9420 §8.1), a fresh copy; empty for a view built by a caller that predates it. */
+    public val groupId: ByteArray get() = groupIdBytes.copyOf()
+
+    /** A view without the group id and epoch, for callers built before they existed. */
+    public constructor(
+        extensions: List<Extension>,
+        leafCount: Int,
+        myLeafIndex: Int,
+        identityAt: (Int) -> String?,
+        capabilitiesAt: (Int) -> Capabilities?,
+        leafAt: (Int) -> LeafNode?,
+        cipherSuite: Int,
+    ) : this(extensions, leafCount, myLeafIndex, identityAt, capabilitiesAt, leafAt, cipherSuite, ByteArray(0), -1L)
+
     /** A view of a `0x0001` group, for callers built before [cipherSuite] existed. */
     public constructor(
         extensions: List<Extension>,
