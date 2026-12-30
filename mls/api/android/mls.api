@@ -549,8 +549,10 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public static synthetic fun branch$default (Lcom/vitorpamplona/mls/group/MlsGroup;Ljava/util/List;[BLjava/util/List;ZILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup$SuccessorGroup;
 	public final fun buildSelfRemoveProposalMessage ()Lkotlin/Pair;
 	public final fun clearPendingCommit ()V
-	public final fun commit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZI)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public final synthetic fun commit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZI)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public final fun commit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZIZ)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public static synthetic fun commit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BLcom/vitorpamplona/mls/framing/WireFormat;ZIILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public static synthetic fun commit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BLcom/vitorpamplona/mls/framing/WireFormat;ZIZILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public final fun computePskSecret (Ljava/util/List;)[B
 	public final fun createKeyPackage ([B[BLcom/vitorpamplona/crypto/curve25519/Ed25519KeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
 	public final fun createKeyPackage ([B[BLcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Lifetime;)Lcom/vitorpamplona/mls/messages/KeyPackageBundle;
@@ -627,6 +629,7 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun registerPsk ([B[B)V
 	public final fun registerResumptionPsk ([BJ[B)V
 	public final fun reinit (Ljava/util/List;Z)Lcom/vitorpamplona/mls/group/MlsGroup$SuccessorGroup;
+	public final fun reinit (Ljava/util/List;ZLcom/vitorpamplona/mls/group/MlsGroup$SuccessorCreator;)Lcom/vitorpamplona/mls/group/MlsGroup$SuccessorGroup;
 	public static synthetic fun reinit$default (Lcom/vitorpamplona/mls/group/MlsGroup;Ljava/util/List;ZILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup$SuccessorGroup;
 	public final fun removeMember (I)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public final fun resolveCommitProposals (Lcom/vitorpamplona/mls/framing/PublicMessage;)Ljava/util/List;
@@ -635,8 +638,11 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun retainedSecrets ()Lcom/vitorpamplona/mls/group/RetainedEpochSecrets;
 	public final fun saveState ()Lcom/vitorpamplona/mls/group/MlsGroupState;
 	public final fun setClock (Lkotlin/jvm/functions/Function0;)V
-	public final fun stageCommit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZI)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public final fun signWithOwnLeafKey (Ljava/lang/String;[B)[B
+	public final synthetic fun stageCommit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZI)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public final fun stageCommit ([BLcom/vitorpamplona/mls/framing/WireFormat;ZIZ)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public static synthetic fun stageCommit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BLcom/vitorpamplona/mls/framing/WireFormat;ZIILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/CommitResult;
+	public static synthetic fun stageCommit$default (Lcom/vitorpamplona/mls/group/MlsGroup;[BLcom/vitorpamplona/mls/framing/WireFormat;ZIZILjava/lang/Object;)Lcom/vitorpamplona/mls/messages/CommitResult;
 	public final fun verifyMembershipTag ([B[B)Z
 	public final fun verifyPublicMessageCommitMembershipTag (Lcom/vitorpamplona/mls/framing/PublicMessage;)Z
 	public final fun view ()Lcom/vitorpamplona/mls/group/GroupView;
@@ -665,6 +671,8 @@ public final class com/vitorpamplona/mls/group/MlsGroup$Companion {
 	public final fun requireCapabilitiesMeetRequirements (Lcom/vitorpamplona/mls/tree/Capabilities;Lcom/vitorpamplona/mls/group/MlsGroup$Companion$RequiredCapabilities;Ljava/lang/String;)V
 	public final fun restore (Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;)Lcom/vitorpamplona/mls/group/MlsGroup;
 	public static synthetic fun restore$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/MlsGroup;
+	public final fun stageSuccessorWelcome ([BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[B)Lcom/vitorpamplona/mls/group/StagedWelcome;
+	public static synthetic fun stageSuccessorWelcome$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[BILjava/lang/Object;)Lcom/vitorpamplona/mls/group/StagedWelcome;
 	public final fun stageWelcome ([BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[BLkotlin/jvm/functions/Function1;)Lcom/vitorpamplona/mls/group/StagedWelcome;
 	public static synthetic fun stageWelcome$default (Lcom/vitorpamplona/mls/group/MlsGroup$Companion;[BLcom/vitorpamplona/mls/messages/KeyPackageBundle;Lcom/vitorpamplona/mls/group/MlsGroupPolicy;[BLkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/vitorpamplona/mls/group/StagedWelcome;
 	public final fun verifyTreeParentHashesForJoin (Lcom/vitorpamplona/mls/tree/RatchetTree;)Ljava/lang/String;
@@ -692,6 +700,15 @@ public final class com/vitorpamplona/mls/group/MlsGroup$ExternalSender {
 	public final fun getSignatureKey ()[B
 }
 
+public final class com/vitorpamplona/mls/group/MlsGroup$SuccessorCreator {
+	public fun <init> (Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;Z)V
+	public synthetic fun <init> (Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;Ljava/util/List;Lcom/vitorpamplona/mls/tree/Capabilities;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getCapabilities ()Lcom/vitorpamplona/mls/tree/Capabilities;
+	public final fun getLeafExtensions ()Ljava/util/List;
+	public final fun getPathWhenOptional ()Z
+	public final fun getSignatureKeyPair ()Lcom/vitorpamplona/mls/crypto/SignatureKeyPair;
+}
+
 public final class com/vitorpamplona/mls/group/MlsGroup$SuccessorGroup {
 	public fun <init> (Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/mls/messages/CommitResult;)V
 	public final fun getCommit ()Lcom/vitorpamplona/mls/messages/CommitResult;
@@ -702,6 +719,7 @@ public abstract interface class com/vitorpamplona/mls/group/MlsGroupPolicy {
 	public static final field Companion Lcom/vitorpamplona/mls/group/MlsGroupPolicy$Companion;
 	public static final field DEFAULT_MAX_MESSAGE_SIZE I
 	public fun authorizeCommit (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;I)V
+	public fun authorizeCommit (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;IZ)V
 	public fun authorizeExternalCommit (Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/tree/LeafNode;Lcom/vitorpamplona/mls/tree/LeafNode;)V
 	public fun authorizeProposal (Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/group/PendingProposal;)V
 	public fun authorizeSelfRemove (Lcom/vitorpamplona/mls/group/GroupView;)V
@@ -729,6 +747,7 @@ public final class com/vitorpamplona/mls/group/MlsGroupPolicy$Companion {
 
 public final class com/vitorpamplona/mls/group/MlsGroupPolicy$DefaultImpls {
 	public static fun authorizeCommit (Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;I)V
+	public static fun authorizeCommit (Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;IZ)V
 	public static fun authorizeExternalCommit (Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/tree/LeafNode;Lcom/vitorpamplona/mls/tree/LeafNode;)V
 	public static fun authorizeProposal (Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/group/PendingProposal;)V
 	public static fun authorizeSelfRemove (Lcom/vitorpamplona/mls/group/MlsGroupPolicy;Lcom/vitorpamplona/mls/group/GroupView;)V

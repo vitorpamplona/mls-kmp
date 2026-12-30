@@ -67,6 +67,18 @@ public interface MlsGroupPolicy {
     ): Unit = Unit
 
     /**
+     * [authorizeCommit] that also knows whether the commit carries an UpdatePath: a binding may
+     * require one (only a self-update needs no admin) or forbid it (a ReInit commit). Called on
+     * every commit, local and inbound, in place of the overload above, which it calls by default.
+     */
+    public fun authorizeCommit(
+        group: GroupView,
+        proposals: List<PendingProposal>,
+        committerLeafIndex: Int,
+        hasUpdatePath: Boolean,
+    ): Unit = authorizeCommit(group, proposals, committerLeafIndex)
+
+    /**
      * Rejects, by throwing, a SelfRemove the local member is not allowed to
      * issue.
      *

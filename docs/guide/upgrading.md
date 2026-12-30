@@ -43,6 +43,17 @@
 
 ## To the next release
 
+- **New, for ReInits whose successor's creator the binding names:**
+  `commit`/`stageCommit` take `pathWhenOptional` (false: an UpdatePath only
+  when RFC 9420 requires one), `reinit` takes a `SuccessorCreator` (its
+  signature key pair, leaf extensions and capabilities), and
+  `MlsGroup.stageSuccessorWelcome` and `signWithOwnLeafKey` are new. The
+  overloads of `commit` and `stageCommit` without `pathWhenOptional` stay for
+  binary compatibility; source calls resolve to the new ones.
+- `MlsGroupPolicy.authorizeCommit` has an overload that also takes
+  `hasUpdatePath`, which the engine now calls for every commit, local and
+  inbound; by default it calls the three-argument one, so a policy that
+  overrides only that one keeps working.
 - **New:** `PublicGroup`, `MlsGroup.stageWelcome` and `StagedWelcome`,
   `MlsGroupPolicy.wireFormatPolicy`, `recoverForkByReadding`, `reboot`,
   and the companion `MlsGroup.createKeyPackage(identity, policy)`.
