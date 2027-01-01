@@ -711,6 +711,48 @@ public class MlsGroup private constructor(
     /** The `resumption_psk` of the current epoch, which a ReInit or branch successor group names. */
     public val resumptionPsk: ByteArray get() = epochSecrets.resumptionPsk.copyOf()
 
+    /** Whether [wipeResumptionPsks] erased this epoch's `resumption_psk` (empty from then on). */
+    public val resumptionPskWiped: Boolean get() = epochSecrets.resumptionPsk.isEmpty()
+
+    /**
+     * Erase every `resumption_psk` this group holds of its own epochs (RFC 9420 §8.6): the
+     * current epoch's, those of the former epochs kept for resumption proposals, and those the
+     * retained epochs carry, including the copies inside a staged commit. Each secret is
+     * zeroed in place and replaced by an empty value, so [saveState] writes the same layout
+     * with nothing in it, and a restored group stays wiped.
+     *
+     * For a group a ReInit retired once its successor is running (or abandoned): from then on
+     * no successor or branch can be created from this group ([reinit], [branch]), joined with
+     * it as the predecessor, or name one of its epochs in a PreSharedKey proposal. Everything
+     * else (reading retained epochs, exporting secrets) is unchanged. A later commit in this
+     * group derives a fresh `resumption_psk` for its new epoch.
+     */
+    public fun wipeResumptionPsks() {
+        pendingCommit?.let { staged ->
+            val current = captureState()
+            restoreState(staged.after)
+            wipeLiveResumptionPsks()
+            val wipedAfter = captureState()
+            restoreState(current)
+            pendingCommit = StagedCommit(staged.fromEpoch, staged.result, wipedAfter)
+        }
+        wipeLiveResumptionPsks()
+    }
+
+    private fun wipeLiveResumptionPsks() {
+        epochSecrets.resumptionPsk.fill(0)
+        epochSecrets = epochSecrets.copy(resumptionPsk = ByteArray(0))
+        resumptionPsks.values.forEach { it.fill(0) }
+        resumptionPsks.clear()
+        val retained =
+            retainedEpochs.map {
+                it.resumptionPsk.fill(0)
+                it.copy(resumptionPsk = ByteArray(0))
+            }
+        retainedEpochs.clear()
+        retainedEpochs.addAll(retained)
+    }
+
     /** The secret value of [id], or null when this group cannot supply it. */
     private fun resolvePsk(id: PreSharedKeyId): ByteArray? =
         when (id) {
@@ -1226,6 +1268,7 @@ public class MlsGroup private constructor(
         newSuite: MlsCipherSuite = suite,
         creator: SuccessorCreator? = null,
     ): SuccessorGroup {
+        check(usage == null || epochSecrets.resumptionPsk.isNotEmpty()) { "This group's resumption PSK was wiped: it founds no successor" }
         val myLeaf = checkNotNull(tree.getLeaf(myLeafIndex)) { "Not a member of this group" }
         val identity = (myLeaf.credential as? Credential.Basic)?.identity ?: throw IllegalStateException("Successor groups need a BasicCredential leaf")
         if (creator != null) {
@@ -1265,7 +1308,8 @@ public class MlsGroup private constructor(
     /** The resumption PSK [id] names in THIS group, if we still hold that epoch. */
     private fun ownResumptionPsk(id: PreSharedKeyId.Resumption): ByteArray? {
         if (!id.pskGroupId.contentEquals(groupId)) return null
-        return if (id.pskEpoch == epoch) epochSecrets.resumptionPsk else resumptionPsks[id.pskEpoch]
+        // Empty once [wipeResumptionPsks] erased it: no PSK, not an all-zero one.
+        return if (id.pskEpoch == epoch) epochSecrets.resumptionPsk.takeIf { it.isNotEmpty() } else resumptionPsks[id.pskEpoch]
     }
 
     /** RFC 9420 §12.4.3.1: the joined group is the successor its reinit/branch PSK says it is. */

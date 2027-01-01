@@ -51,6 +51,18 @@ that carries an UpdatePath. The engine has what that takes:
   the group's suite: a member proves, before the old group closes, that a
   KeyPackage of the new suite is its own.
 
+### Retiring the predecessor
+
+The frozen group still holds the resumption PSKs that found and join a
+successor: the current epoch's, the former epochs' kept for PreSharedKey
+proposals, and the copies its retained epochs carry. Once the successor is
+running (or the binding gives up on it), `wipeResumptionPsks()` zeroes them
+all and keeps empty values in their place, so `saveState()` writes the same
+layout with no resumption secret in it and a restored group stays wiped
+(`resumptionPskWiped`). From then on the group founds no successor or branch
+and no Welcome joins with it as the predecessor; it still reads its retained
+epochs. Save the state after the call, or the stored copy keeps the secrets.
+
 ## Branch
 
 A branch starts a new group with some of the members, and the old group

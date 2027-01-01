@@ -650,6 +650,8 @@ final class com.vitorpamplona.mls.group/MlsGroup { // com.vitorpamplona.mls.grou
         final fun <get-memberCount>(): kotlin/Int // com.vitorpamplona.mls.group/MlsGroup.memberCount.<get-memberCount>|<get-memberCount>(){}[0]
     final val resumptionPsk // com.vitorpamplona.mls.group/MlsGroup.resumptionPsk|{}resumptionPsk[0]
         final fun <get-resumptionPsk>(): kotlin/ByteArray // com.vitorpamplona.mls.group/MlsGroup.resumptionPsk.<get-resumptionPsk>|<get-resumptionPsk>(){}[0]
+    final val resumptionPskWiped // com.vitorpamplona.mls.group/MlsGroup.resumptionPskWiped|{}resumptionPskWiped[0]
+        final fun <get-resumptionPskWiped>(): kotlin/Boolean // com.vitorpamplona.mls.group/MlsGroup.resumptionPskWiped.<get-resumptionPskWiped>|<get-resumptionPskWiped>(){}[0]
 
     final var clock // com.vitorpamplona.mls.group/MlsGroup.clock|{}clock[0]
         final fun <get-clock>(): kotlin/Function0<kotlin/Long> // com.vitorpamplona.mls.group/MlsGroup.clock.<get-clock>|<get-clock>(){}[0]
@@ -731,6 +733,7 @@ final class com.vitorpamplona.mls.group/MlsGroup { // com.vitorpamplona.mls.grou
     final fun verifyMembershipTag(kotlin/ByteArray, kotlin/ByteArray): kotlin/Boolean // com.vitorpamplona.mls.group/MlsGroup.verifyMembershipTag|verifyMembershipTag(kotlin.ByteArray;kotlin.ByteArray){}[0]
     final fun verifyPublicMessageCommitMembershipTag(com.vitorpamplona.mls.framing/PublicMessage): kotlin/Boolean // com.vitorpamplona.mls.group/MlsGroup.verifyPublicMessageCommitMembershipTag|verifyPublicMessageCommitMembershipTag(com.vitorpamplona.mls.framing.PublicMessage){}[0]
     final fun view(): com.vitorpamplona.mls.group/GroupView // com.vitorpamplona.mls.group/MlsGroup.view|view(){}[0]
+    final fun wipeResumptionPsks() // com.vitorpamplona.mls.group/MlsGroup.wipeResumptionPsks|wipeResumptionPsks(){}[0]
 
     final class ExternalSender { // com.vitorpamplona.mls.group/MlsGroup.ExternalSender|null[0]
         constructor <init>(kotlin/ByteArray, com.vitorpamplona.mls.tree/Credential) // com.vitorpamplona.mls.group/MlsGroup.ExternalSender.<init>|<init>(kotlin.ByteArray;com.vitorpamplona.mls.tree.Credential){}[0]

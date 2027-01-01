@@ -587,6 +587,7 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun getMemberCount ()I
 	public final fun getReInitPending ()Lcom/vitorpamplona/mls/messages/Proposal$ReInit;
 	public final fun getResumptionPsk ()[B
+	public final fun getResumptionPskWiped ()Z
 	public final fun groupContextExtensionsSnapshot ()Ljava/util/List;
 	public final fun groupInfo ()Lcom/vitorpamplona/mls/messages/GroupInfo;
 	public final fun groupInfoMessage (Z)[B
@@ -649,6 +650,7 @@ public final class com/vitorpamplona/mls/group/MlsGroup {
 	public final fun verifyMembershipTag ([B[B)Z
 	public final fun verifyPublicMessageCommitMembershipTag (Lcom/vitorpamplona/mls/framing/PublicMessage;)Z
 	public final fun view ()Lcom/vitorpamplona/mls/group/GroupView;
+	public final fun wipeResumptionPsks ()V
 }
 
 public final class com/vitorpamplona/mls/group/MlsGroup$Companion {
