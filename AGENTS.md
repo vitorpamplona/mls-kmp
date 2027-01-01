@@ -41,7 +41,9 @@ Quartz's `mls` package and moved here so the engine has no Nostr in it.
   `assertTrue`, not `assert`, in tests.
 - Compiler warnings (Kotlin, every target and test compilation, and javac) are errors; the
   pre-push hook forces it, and `-PwarningsAsErrors=false` turns it off locally while iterating.
-- JVM target is 17. Releases follow semantic versioning: marmot-kmp, cordn-kmp and Amethyst pin a
+- JVM target is 17. Builds run on JDK 25 (CI, releases, cloud sessions, Android Studio's bundled
+  runtime), and the JVM target compiles with `-Xjdk-release=17`, so a call to an API newer than
+  JDK 17 fails the build instead of a consumer's JVM; keep it. Releases follow semantic versioning: marmot-kmp, cordn-kmp and Amethyst pin a
   version and must move together on a breaking change.
 - Commits: conventional commits (`feat:`, `fix:`, …). Never `--no-verify`.
 

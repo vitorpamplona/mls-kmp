@@ -30,6 +30,39 @@ then create the successor with everyone else's fresh KeyPackages. Members
 join with `joinSuccessor`, which checks that the new group is what the
 ReInit asked for.
 
+### When the binding names the new group's creator
+
+Some bindings decide who creates the successor, and with which key, before
+the ReInit is committed: Marmot's `0x8010` puts the creator's new signature
+key in the ReInit's own extensions, and its members refuse a ReInit commit
+that carries an UpdatePath. The engine has what that takes:
+
+- `commit(pathWhenOptional = false)` (and `stageCommit`) sends an UpdatePath
+  only when RFC 9420 §12.4.1 requires one, so a ReInit-only commit goes
+  without.
+- `reinit(keyPackages, includeRatchetTreeInWelcome, creator)` takes a
+  `SuccessorCreator`: the signature key pair (of the new suite) the binding
+  named, the creator leaf's extensions and capabilities, and whether the
+  successor's first commit sends a path when it need not.
+- `MlsGroup.stageSuccessorWelcome` does `joinSuccessor`'s checks and stops
+  short of joining, so the binding can check the successor's leaves (who
+  created it, what each leaf proves) before `StagedWelcome.join`.
+- `signWithOwnLeafKey(label, content)` signs with this member's leaf key, in
+  the group's suite: a member proves, before the old group closes, that a
+  KeyPackage of the new suite is its own.
+
+### Retiring the predecessor
+
+The frozen group still holds the resumption PSKs that found and join a
+successor: the current epoch's, the former epochs' kept for PreSharedKey
+proposals, and the copies its retained epochs carry. Once the successor is
+running (or the binding gives up on it), `wipeResumptionPsks()` zeroes them
+all and keeps empty values in their place, so `saveState()` writes the same
+layout with no resumption secret in it and a restored group stays wiped
+(`resumptionPskWiped`). From then on the group founds no successor or branch
+and no Welcome joins with it as the predecessor; it still reads its retained
+epochs. Save the state after the call, or the stored copy keeps the secrets.
+
 ## Branch
 
 A branch starts a new group with some of the members, and the old group

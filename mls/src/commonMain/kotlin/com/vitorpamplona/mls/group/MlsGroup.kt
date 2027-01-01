@@ -242,6 +242,8 @@ public class MlsGroup private constructor(
             capabilitiesAt = { tree.getLeaf(it)?.capabilities },
             leafAt = { tree.getLeaf(it) },
             cipherSuite = groupContext.cipherSuite,
+            groupId = groupContext.groupId,
+            epoch = groupContext.epoch,
         )
 
     /**
@@ -709,6 +711,48 @@ public class MlsGroup private constructor(
     /** The `resumption_psk` of the current epoch, which a ReInit or branch successor group names. */
     public val resumptionPsk: ByteArray get() = epochSecrets.resumptionPsk.copyOf()
 
+    /** Whether [wipeResumptionPsks] erased this epoch's `resumption_psk` (empty from then on). */
+    public val resumptionPskWiped: Boolean get() = epochSecrets.resumptionPsk.isEmpty()
+
+    /**
+     * Erase every `resumption_psk` this group holds of its own epochs (RFC 9420 §8.6): the
+     * current epoch's, those of the former epochs kept for resumption proposals, and those the
+     * retained epochs carry, including the copies inside a staged commit. Each secret is
+     * zeroed in place and replaced by an empty value, so [saveState] writes the same layout
+     * with nothing in it, and a restored group stays wiped.
+     *
+     * For a group a ReInit retired once its successor is running (or abandoned): from then on
+     * no successor or branch can be created from this group ([reinit], [branch]), joined with
+     * it as the predecessor, or name one of its epochs in a PreSharedKey proposal. Everything
+     * else (reading retained epochs, exporting secrets) is unchanged. A later commit in this
+     * group derives a fresh `resumption_psk` for its new epoch.
+     */
+    public fun wipeResumptionPsks() {
+        pendingCommit?.let { staged ->
+            val current = captureState()
+            restoreState(staged.after)
+            wipeLiveResumptionPsks()
+            val wipedAfter = captureState()
+            restoreState(current)
+            pendingCommit = StagedCommit(staged.fromEpoch, staged.result, wipedAfter)
+        }
+        wipeLiveResumptionPsks()
+    }
+
+    private fun wipeLiveResumptionPsks() {
+        epochSecrets.resumptionPsk.fill(0)
+        epochSecrets = epochSecrets.copy(resumptionPsk = ByteArray(0))
+        resumptionPsks.values.forEach { it.fill(0) }
+        resumptionPsks.clear()
+        val retained =
+            retainedEpochs.map {
+                it.resumptionPsk.fill(0)
+                it.copy(resumptionPsk = ByteArray(0))
+            }
+        retainedEpochs.clear()
+        retainedEpochs.addAll(retained)
+    }
+
     /** The secret value of [id], or null when this group cannot supply it. */
     private fun resolvePsk(id: PreSharedKeyId): ByteArray? =
         when (id) {
@@ -1087,12 +1131,51 @@ public class MlsGroup private constructor(
     public fun reinit(
         keyPackages: List<ByteArray>,
         includeRatchetTreeInWelcome: Boolean = true,
+    ): SuccessorGroup = reinit(keyPackages, includeRatchetTreeInWelcome, creator = null)
+
+    /**
+     * [reinit] with the creator's leaf in the new group chosen by the caller: a binding that
+     * names the new group's creator before the ReInit is committed (in the ReInit's extensions,
+     * say) passes the [SuccessorCreator] whose key it named. Null keeps [reinit]'s leaf: this
+     * member's credential, capabilities and leaf extensions, and its signature key when the suite
+     * stays, a fresh one otherwise.
+     */
+    public fun reinit(
+        keyPackages: List<ByteArray>,
+        includeRatchetTreeInWelcome: Boolean,
+        creator: SuccessorCreator?,
     ): SuccessorGroup {
         val reinit = checkNotNull(reInitPending) { "No ReInit has been committed in this group" }
         require(reinit.version == GroupValidation.MLS_VERSION && MlsCipherSuite.forIdOrNull(reinit.cipherSuite) != null) {
             "This engine implements only MLS 1.0 with ciphersuites ${MlsCipherSuite.SUPPORTED_IDS.joinToString { "0x" + it.toString(16).padStart(4, '0') }}"
         }
-        return createSuccessor(reinit.groupId, reinit.extensions, PreSharedKeyId.USAGE_REINIT, keyPackages, includeRatchetTreeInWelcome, MlsCipherSuite.forId(reinit.cipherSuite))
+        return createSuccessor(reinit.groupId, reinit.extensions, PreSharedKeyId.USAGE_REINIT, keyPackages, includeRatchetTreeInWelcome, MlsCipherSuite.forId(reinit.cipherSuite), creator)
+    }
+
+    /**
+     * The creator's own leaf in a successor group, for [reinit]: its signature key pair, of the new
+     * group's suite, its leaf extensions and capabilities, and whether its first commit sends an
+     * UpdatePath when one is optional (see [commit]'s `pathWhenOptional`).
+     */
+    public class SuccessorCreator(
+        public val signatureKeyPair: SignatureKeyPair,
+        public val leafExtensions: List<Extension>,
+        public val capabilities: Capabilities,
+        public val pathWhenOptional: Boolean = true,
+    )
+
+    /**
+     * Sign [content] with this member's own leaf signature key, under [label] (RFC 9420 §5.1.2
+     * `SignWithLabel`, in this group's suite). For a binding's own statements bound to a leaf, such
+     * as a proof that the holder of this leaf also holds a key in another group; anyone verifies
+     * it with [MlsCipherSuite.verifyWithLabel] and the leaf's `signature_key`.
+     */
+    public fun signWithOwnLeafKey(
+        label: String,
+        content: ByteArray,
+    ): ByteArray {
+        check(isLocalMember()) { "Not a member of this group" }
+        return suite.signWithLabel(signingPrivateKey, label, content)
     }
 
     /**
@@ -1183,18 +1266,27 @@ public class MlsGroup private constructor(
         keyPackages: List<ByteArray>,
         includeRatchetTreeInWelcome: Boolean,
         newSuite: MlsCipherSuite = suite,
+        creator: SuccessorCreator? = null,
     ): SuccessorGroup {
+        check(usage == null || epochSecrets.resumptionPsk.isNotEmpty()) { "This group's resumption PSK was wiped: it founds no successor" }
         val myLeaf = checkNotNull(tree.getLeaf(myLeafIndex)) { "Not a member of this group" }
         val identity = (myLeaf.credential as? Credential.Basic)?.identity ?: throw IllegalStateException("Successor groups need a BasicCredential leaf")
+        if (creator != null) {
+            val keys = creator.signatureKeyPair
+            require(keys.publicKey.size == newSuite.signaturePublicKeyLength && keys.privateKey.size == newSuite.signaturePrivateKeyLength) {
+                "The creator's signature key pair is not of ciphersuite ${newSuite.name}"
+            }
+            require(newSuite.signaturePublicKey(keys.privateKey).contentEquals(keys.publicKey)) { "The creator's signature private key does not match its public key" }
+        }
         val successor =
             create(
                 identity = identity,
                 // A ReInit into another suite needs a key of that suite's signature scheme.
-                signingKey = if (newSuite.id == suite.id) signingPrivateKey else null,
+                signingKey = creator?.signatureKeyPair?.privateKey ?: if (newSuite.id == suite.id) signingPrivateKey else null,
                 initialExtensions = extensions,
-                leafExtensions = myLeaf.extensions,
+                leafExtensions = creator?.leafExtensions ?: myLeaf.extensions,
                 policy = policy,
-                capabilities = myLeaf.capabilities,
+                capabilities = creator?.capabilities ?: myLeaf.capabilities,
                 requiredCapabilities = null,
                 groupId = newGroupId,
                 cipherSuite = newSuite,
@@ -1209,14 +1301,15 @@ public class MlsGroup private constructor(
             )
         }
         keyPackages.forEach { successor.proposeAdd(it) }
-        val commit = successor.commit(includeRatchetTreeInWelcome = includeRatchetTreeInWelcome)
+        val commit = successor.commit(includeRatchetTreeInWelcome = includeRatchetTreeInWelcome, pathWhenOptional = creator?.pathWhenOptional ?: true)
         return SuccessorGroup(successor, commit)
     }
 
     /** The resumption PSK [id] names in THIS group, if we still hold that epoch. */
     private fun ownResumptionPsk(id: PreSharedKeyId.Resumption): ByteArray? {
         if (!id.pskGroupId.contentEquals(groupId)) return null
-        return if (id.pskEpoch == epoch) epochSecrets.resumptionPsk else resumptionPsks[id.pskEpoch]
+        // Empty once [wipeResumptionPsks] erased it: no PSK, not an all-zero one.
+        return if (id.pskEpoch == epoch) epochSecrets.resumptionPsk.takeIf { it.isNotEmpty() } else resumptionPsks[id.pskEpoch]
     }
 
     /** RFC 9420 §12.4.3.1: the joined group is the successor its reinit/branch PSK says it is. */
@@ -1285,11 +1378,27 @@ public class MlsGroup private constructor(
         wireFormat: WireFormat = policy.wireFormatPolicy.outgoing,
         includeRatchetTreeInWelcome: Boolean = true,
         paddingLength: Int = 0,
+        /**
+         * Whether to send an UpdatePath when RFC 9420 §12.4.1 makes it optional (a commit of
+         * only Add, PreSharedKey and ReInit proposals). True by default, for forward secrecy;
+         * false sends one only when the commit needs it, as a binding may require of a ReInit
+         * commit or of a successor group's first commit.
+         */
+        pathWhenOptional: Boolean = true,
     ): CommitResult {
-        val result = stageCommit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength)
+        val result = stageCommit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength, pathWhenOptional)
         mergePendingCommit()
         return result
     }
+
+    /** Binary compatibility with the overload before [pathWhenOptional]. */
+    @Deprecated("Binary compatibility: the overload without pathWhenOptional.", level = DeprecationLevel.HIDDEN)
+    public fun commit(
+        authenticatedData: ByteArray = ByteArray(0),
+        wireFormat: WireFormat = policy.wireFormatPolicy.outgoing,
+        includeRatchetTreeInWelcome: Boolean = true,
+        paddingLength: Int = 0,
+    ): CommitResult = commit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength, pathWhenOptional = true)
 
     /**
      * Build a Commit of every pending proposal WITHOUT applying it (RFC 9420
@@ -1309,11 +1418,13 @@ public class MlsGroup private constructor(
         wireFormat: WireFormat = policy.wireFormatPolicy.outgoing,
         includeRatchetTreeInWelcome: Boolean = true,
         paddingLength: Int = 0,
+        /** See [commit]: false sends an UpdatePath only when the commit needs one. */
+        pathWhenOptional: Boolean = true,
     ): CommitResult {
         check(pendingCommit == null) { "A staged commit is pending: merge or clear it first" }
         val before = captureState()
         try {
-            val result = buildCommit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength)
+            val result = buildCommit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength, pathWhenOptional)
             val after = captureState()
             restoreState(before)
             pendingCommit = StagedCommit(before.groupContext.epoch, result, after)
@@ -1323,6 +1434,15 @@ public class MlsGroup private constructor(
             throw t
         }
     }
+
+    /** Binary compatibility with the overload before `pathWhenOptional`. */
+    @Deprecated("Binary compatibility: the overload without pathWhenOptional.", level = DeprecationLevel.HIDDEN)
+    public fun stageCommit(
+        authenticatedData: ByteArray = ByteArray(0),
+        wireFormat: WireFormat = policy.wireFormatPolicy.outgoing,
+        includeRatchetTreeInWelcome: Boolean = true,
+        paddingLength: Int = 0,
+    ): CommitResult = stageCommit(authenticatedData, wireFormat, includeRatchetTreeInWelcome, paddingLength, pathWhenOptional = true)
 
     /** Move to the epoch the staged commit creates. */
     public fun mergePendingCommit() {
@@ -1349,6 +1469,7 @@ public class MlsGroup private constructor(
         wireFormat: WireFormat,
         includeRatchetTreeInWelcome: Boolean,
         paddingLength: Int,
+        pathWhenOptional: Boolean = true,
     ): CommitResult {
         require(wireFormat == WireFormat.PUBLIC_MESSAGE || wireFormat == WireFormat.PRIVATE_MESSAGE) {
             "A commit is sent as a PublicMessage or a PrivateMessage, not $wireFormat"
@@ -1376,9 +1497,21 @@ public class MlsGroup private constructor(
 
         val proposals = selectProposalsForCommit()
 
+        // RFC 9420 §12.4.1 requires a path for an empty commit and for Update,
+        // Remove and GroupContextExtensions proposals; one is always allowed.
+        // We send one for anything but a SelfRemove-only commit (forward
+        // secrecy is the point of committing), and whenever our own leaf has
+        // something to say: a signing-key rotation or a new advertisement.
+        // With pathWhenOptional off, only when the commit needs one.
+        val needsPath =
+            pathRequiredFor(proposals) ||
+                pendingLeafAdvertisement != null ||
+                pendingSigningKey != null ||
+                (pathWhenOptional && proposals.any { it.proposal !is Proposal.SelfRemove })
+
         // The application's gate on who may commit what. RFC 9420 has none of
         // its own, so a group with the default policy accepts any valid set.
-        policy.authorizeCommit(view(), proposals, myLeafIndex)
+        policy.authorizeCommit(view(), proposals, myLeafIndex, hasUpdatePath = needsPath)
 
         // Inline only what WE authored. A proposal from anyone else goes in by
         // REFERENCE: an inline proposal is attributed to the committer, so
@@ -1394,17 +1527,6 @@ public class MlsGroup private constructor(
 
         val applied = applyProposalList(proposals, committer = myLeafIndex)
         val pskSecret = KeySchedule.pskSecret(applied.psks.map { it to requirePsk(it) }, suite)
-
-        // RFC 9420 §12.4.1 requires a path for an empty commit and for Update,
-        // Remove and GroupContextExtensions proposals; one is always allowed.
-        // We send one for anything but a SelfRemove-only commit (forward
-        // secrecy is the point of committing), and whenever our own leaf has
-        // something to say: a signing-key rotation or a new advertisement.
-        val needsPath =
-            applied.pathRequired ||
-                pendingLeafAdvertisement != null ||
-                pendingSigningKey != null ||
-                proposals.any { it.proposal !is Proposal.SelfRemove }
 
         var commitSecret = ByteArray(suite.hashLength)
         var generated: TreeKem.GeneratedPath? = null
@@ -1727,16 +1849,19 @@ public class MlsGroup private constructor(
             reInit = proposals.firstNotNullOfOrNull { it.proposal as? Proposal.ReInit },
             resyncedLeaf = resyncedLeaf,
             removedLeaves = proposals.mapNotNull { removedLeafOf(it) }.toSet(),
-            pathRequired =
-                proposals.isEmpty() ||
-                    proposals.any {
-                        it.proposal is Proposal.Update ||
-                            it.proposal is Proposal.Remove ||
-                            it.proposal is Proposal.ExternalInit ||
-                            it.proposal is Proposal.GroupContextExtensions
-                    },
+            pathRequired = pathRequiredFor(proposals),
         )
     }
+
+    /** RFC 9420 §12.4.1: whether a commit of [proposals] must carry an UpdatePath. */
+    private fun pathRequiredFor(proposals: List<PendingProposal>): Boolean =
+        proposals.isEmpty() ||
+            proposals.any {
+                it.proposal is Proposal.Update ||
+                    it.proposal is Proposal.Remove ||
+                    it.proposal is Proposal.ExternalInit ||
+                    it.proposal is Proposal.GroupContextExtensions
+            }
 
     /**
      * RFC 9420 §12.2 Proposal List Validation (the parts that do not need the
@@ -2491,7 +2616,7 @@ public class MlsGroup private constructor(
 
         // The application's gate on inbound commits, mirroring what commit()
         // enforces locally: authorization has to run on both ends.
-        if (committer != null) policy.authorizeCommit(view(), resolved, committer)
+        if (committer != null) policy.authorizeCommit(view(), resolved, committer, hasUpdatePath = commit.updatePath != null)
         lastAppliedProposals = resolved
         val parentExtensions = groupContext.extensions
 
@@ -2986,7 +3111,8 @@ public class MlsGroup private constructor(
     public fun isCommitAuthorized(pubMsg: PublicMessage): Boolean {
         val proposals = resolveCommitProposals(pubMsg) ?: return false
         return try {
-            policy.authorizeCommit(view(), proposals, pubMsg.sender.leafIndex)
+            val hasUpdatePath = Commit.decodeTls(TlsReader(pubMsg.content)).updatePath != null
+            policy.authorizeCommit(view(), proposals, pubMsg.sender.leafIndex, hasUpdatePath)
             true
         } catch (_: Exception) {
             false
@@ -3669,7 +3795,21 @@ public class MlsGroup private constructor(
             predecessor: MlsGroup,
             policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
             ratchetTree: ByteArray? = null,
-        ): MlsGroup =
+        ): MlsGroup = stageSuccessorWelcome(welcomeBytes, bundle, predecessor, policy, ratchetTree).join()
+
+        /**
+         * [joinSuccessor] that stops short of joining, as [stageWelcome] does: every check has
+         * passed, and the [StagedWelcome] shows the successor's members and extensions so a binding
+         * can apply its own rules (who may have created it, what each leaf must prove) before
+         * [StagedWelcome.join].
+         */
+        public fun stageSuccessorWelcome(
+            welcomeBytes: ByteArray,
+            bundle: KeyPackageBundle,
+            predecessor: MlsGroup,
+            policy: MlsGroupPolicy = MlsGroupPolicy.Permissive,
+            ratchetTree: ByteArray? = null,
+        ): StagedWelcome =
             joinFromWelcome(
                 welcomeBytes,
                 bundle,
@@ -3677,7 +3817,7 @@ public class MlsGroup private constructor(
                 ratchetTree,
                 psks = { id -> (id as? PreSharedKeyId.Resumption)?.let { predecessor.ownResumptionPsk(it) } },
                 successorOf = predecessor,
-            ).join()
+            )
 
         private fun joinFromWelcome(
             welcomeBytes: ByteArray,
@@ -3768,6 +3908,8 @@ public class MlsGroup private constructor(
                     capabilitiesAt = { tree.getLeaf(it)?.capabilities },
                     leafAt = { tree.getLeaf(it) },
                     cipherSuite = groupContext.cipherSuite,
+                    groupId = groupContext.groupId,
+                    epoch = groupContext.epoch,
                 ),
                 groupInfo.signer,
                 groupInfo.extensions,

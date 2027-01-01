@@ -27,11 +27,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
-          java-version: 21
+          java-version: 25
 
       - name: Long ${{ matrix.name }} run
         run: env ${{ matrix.env }} ./gradlew :mls:jvmTest --rerun ${{ matrix.tests }}
@@ -43,11 +43,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
-          java-version: 21
+          java-version: 25
 
       - name: Warm the build
         run: ./gradlew :mls:jvmTest --tests com.vitorpamplona.mls.group.*
@@ -82,11 +82,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
-          java-version: 21
+          java-version: 25
 
       - uses: actions/setup-go@v6
         with:
