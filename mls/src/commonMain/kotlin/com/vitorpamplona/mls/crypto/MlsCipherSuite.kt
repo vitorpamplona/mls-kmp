@@ -26,9 +26,11 @@ import com.vitorpamplona.crypto.curve25519.Ed25519
 import com.vitorpamplona.crypto.hpke.HpkeAead
 import com.vitorpamplona.crypto.hpke.HpkeKdf
 import com.vitorpamplona.crypto.hpke.HpkeKem
+import com.vitorpamplona.crypto.hybrid.MlKem1024P384
 import com.vitorpamplona.crypto.kdf.Hkdf
 import com.vitorpamplona.crypto.mac.MacInstance
 import com.vitorpamplona.crypto.mldsa.MlDsa44
+import com.vitorpamplona.crypto.mlkem.MlKem1024
 import com.vitorpamplona.crypto.mlkem.MlKem768
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.crypto.sha2.sha256
@@ -848,6 +850,16 @@ internal open class ComposedSuite(
                 publicKey.size == kemPublicKeyLength &&
                     MlKem768.isValidEncapsulationKey(publicKey.copyOfRange(0, MlKem768.ENCAPSULATION_KEY_SIZE)) &&
                     SmallOrderX25519.isValidPublicKey(publicKey.copyOfRange(MlKem768.ENCAPSULATION_KEY_SIZE, publicKey.size))
+            }
+
+            // KEMs crypto-kmp 2.3.0 added. No suite here names them yet; a key is checked the way
+            // their own validators do, so a suite that adopts one inherits the right rule.
+            HpkeKem.ML_KEM_1024 -> {
+                publicKey.size == MlKem1024.ENCAPSULATION_KEY_SIZE && MlKem1024.isValidEncapsulationKey(publicKey)
+            }
+
+            HpkeKem.MLKEM1024_P384 -> {
+                publicKey.size == MlKem1024P384.PUBLIC_KEY_SIZE && MlKem1024P384.isValidPublicKey(publicKey)
             }
         }
 
